@@ -18,12 +18,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix Myra project & overwrite broken Kotlin files
+      - name: Auto-fix Myra 3D Filament, Voice Engine & Theme
         run: |
           set -e
 
           cat > gradle.properties << 'EOF'
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
           org.gradle.parallel=true
           org.gradle.caching=true
           android.useAndroidX=true
@@ -74,8 +74,8 @@ jobs:
                   applicationId = "com.mobeen786mughal.voiceassistant"
                   minSdk = 26
                   targetSdk = 35
-                  versionCode = 4
-                  versionName = "3.1.0-Myra"
+                  versionCode = 5
+                  versionName = "3.2.0-Myra"
               }
 
               buildTypes {
@@ -117,11 +117,16 @@ jobs:
               implementation("androidx.security:security-crypto:1.1.0-alpha06")
               implementation("com.squareup.okhttp3:okhttp:4.12.0")
               implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+              // Google Filament 3D Engine for real GLB model rendering
+              implementation("com.google.android.filament:filament-android:1.51.5")
+              implementation("com.google.android.filament:gltfio-android:1.51.5")
+
               debugImplementation("androidx.compose.ui:ui-tooling")
           }
           EOF
 
-          mkdir -p app/src/main/res/values app/src/main/res/xml
+          mkdir -p app/src/main/res/values app/src/main/res/xml app/src/main/res/drawable
 
           cat > app/src/main/res/values/strings.xml << 'EOF'
           <resources>
@@ -143,9 +148,9 @@ jobs:
           cat > app/src/main/res/values/themes.xml << 'EOF'
           <resources xmlns:tools="http://schemas.android.com/tools">
               <style name="Theme.VoiceAssistant" parent="android:Theme.Material.NoActionBar">
-                  <item name="android:statusBarColor">@color/brand_background</item>
-                  <item name="android:navigationBarColor">@color/brand_background</item>
-                  <item name="android:windowBackground">@color/brand_background</item>
+                  <item name="android:statusBarColor">#070610</item>
+                  <item name="android:navigationBarColor">#070610</item>
+                  <item name="android:windowBackground">#070610</item>
                   <item name="android:windowLightStatusBar" tools:targetApi="23">false</item>
               </style>
           </resources>
@@ -196,6 +201,7 @@ jobs:
               <application
                   android:name=".VoiceAssistantApp"
                   android:allowBackup="false"
+                  android:hardwareAccelerated="true"
                   android:icon="@drawable/myra_icon"
                   android:label="@string/app_name"
                   android:supportsRtl="true"
@@ -248,8 +254,9 @@ jobs:
             if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
           done
 
-          mkdir -p "$DEST/data" "$DEST/service" "$DEST/actions" "$DEST/render" "$DEST/location" "$DEST/speech"
+          mkdir -p "$DEST/data" "$DEST/service" "$DEST/actions" "$DEST/render" "$DEST/location" "$DEST/speech" "$DEST/ui/theme"
 
+          # --- Ensure ApiKeyStore ---
           cat > "$DEST/data/ApiKeyStore.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.data
 
@@ -327,388 +334,1036 @@ jobs:
           }
           EOF
 
-          # FIX 1: AccessibilityBridge.kt (adds missing methods)
-          cat > "$DEST/service/AccessibilityBridge.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.service
+          # --- FIX: Unified Single SpeechRecognizer Engine (No "Recognizer busy hai") ---
+          cat > "$DEST/speech/MyraVoiceEngine.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.speech
 
-          import android.content.ComponentName
-          import android.content.Context
-          import android.provider.Settings
-          import android.view.accessibility.AccessibilityManager
-
-          object AccessibilityBridge {
-              fun isServiceEnabled(context: Context): Boolean {
-                  val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
-                  if (!am.isEnabled) return false
-                  val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-                  val expected = ComponentName(context, VoiceAccessibilityService::class.java)
-                  return enabled.split(':').any { raw ->
-                      val cn = ComponentName.unflattenFromString(raw.trim())
-                      cn != null && cn.packageName == expected.packageName && cn.className == expected.className
-                  }
-              }
-              fun getScreenContext(): String = VoiceAccessibilityService.instance?.getScreenText() ?: "Accessibility service off"
-              fun clickByText(text: String): Boolean = VoiceAccessibilityService.instance?.clickByText(text) ?: false
-              fun typeText(text: String): Boolean = VoiceAccessibilityService.instance?.typeText(text) ?: false
-              fun scroll(forward: Boolean): Boolean = VoiceAccessibilityService.instance?.scroll(forward) ?: false
-              fun swipe(direction: String): Boolean = VoiceAccessibilityService.instance?.swipe(direction) ?: false
-              fun tapAt(x: Float, y: Float): Boolean = VoiceAccessibilityService.instance?.tapAt(x, y) ?: false
-              fun globalAction(action: String): Boolean = VoiceAccessibilityService.instance?.performGlobal(action) ?: false
-          }
-          EOF
-
-          # FIX 2: VoiceAccessibilityService.kt
-          cat > "$DEST/service/VoiceAccessibilityService.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.service
-
-          import android.accessibilityservice.AccessibilityService
-          import android.accessibilityservice.GestureDescription
-          import android.graphics.Path
-          import android.os.Bundle
-          import android.view.accessibility.AccessibilityEvent
-          import android.view.accessibility.AccessibilityNodeInfo
-
-          class VoiceAccessibilityService : AccessibilityService() {
-              override fun onServiceConnected() { super.onServiceConnected(); instance = this }
-              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-              override fun onInterrupt() {}
-              override fun onDestroy() { if (instance === this) instance = null; super.onDestroy() }
-
-              fun getScreenText(limit: Int = 45): String {
-                  val root = rootInActiveWindow ?: return "Screen inaccessible"
-                  val out = mutableListOf<String>()
-                  fun walk(node: AccessibilityNodeInfo?) {
-                      if (node == null || out.size >= limit) return
-                      val text = node.text?.toString()?.trim().orEmpty()
-                      val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                      val hint = node.hintText?.toString()?.trim().orEmpty()
-                      val label = when {
-                          text.isNotBlank() -> text
-                          desc.isNotBlank() -> desc
-                          hint.isNotBlank() -> "[hint:$hint]"
-                          else -> ""
-                      }
-                      if (label.isNotBlank() && label.length < 80) {
-                          val flags = buildList {
-                              if (node.isClickable) add("clickable")
-                              if (node.isEditable) add("input")
-                              if (node.isScrollable) add("scroll")
-                          }.joinToString(",")
-                          out.add("${out.size}: $label" + if (flags.isNotBlank()) "($flags)" else "")
-                      }
-                      for (i in 0 until node.childCount) walk(node.getChild(i))
-                  }
-                  walk(root)
-                  return if (out.isEmpty()) "No visible text" else out.joinToString(" | ")
-              }
-
-              fun clickByText(text: String): Boolean {
-                  val root = rootInActiveWindow ?: return false
-                  val nodes = root.findAccessibilityNodeInfosByText(text) ?: return false
-                  for (node in nodes) {
-                      var cur: AccessibilityNodeInfo? = node
-                      while (cur != null) {
-                          if (cur.isClickable && cur.isEnabled && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                          cur = cur.parent
-                      }
-                      if (node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                  }
-                  return false
-              }
-
-              fun typeText(text: String): Boolean {
-                  val root = rootInActiveWindow ?: return false
-                  val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                  val target = if (focused != null && focused.isEditable) focused else findFirstEditable(root) ?: return false
-                  val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-                  return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-              }
-
-              private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-                  if (node == null) return null
-                  if (node.isEditable && node.isEnabled) return node
-                  for (i in 0 until node.childCount) findFirstEditable(node.getChild(i))?.let { return it }
-                  return null
-              }
-
-              fun scroll(forward: Boolean): Boolean {
-                  val root = rootInActiveWindow ?: return false
-                  val node = findFirstScrollable(root)
-                  val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                  return (node != null && node.performAction(action)) || swipe(if (forward) "UP" else "DOWN")
-              }
-
-              private fun findFirstScrollable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-                  if (node == null) return null
-                  if (node.isScrollable && node.isEnabled) return node
-                  for (i in 0 until node.childCount) findFirstScrollable(node.getChild(i))?.let { return it }
-                  return null
-              }
-
-              fun swipe(direction: String): Boolean {
-                  val w = resources.displayMetrics.widthPixels.toFloat()
-                  val h = resources.displayMetrics.heightPixels.toFloat()
-                  val (sx, sy, ex, ey) = when (direction.uppercase()) {
-                      "UP" -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f)
-                      "DOWN" -> listOf(w * 0.5f, h * 0.22f, w * 0.5f, h * 0.78f)
-                      "LEFT" -> listOf(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f)
-                      "RIGHT" -> listOf(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f)
-                      else -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f)
-                  }
-                  return dispatch(sx, sy, ex, ey, 260L)
-              }
-
-              fun tapAt(xRatio: Float, yRatio: Float): Boolean {
-                  val w = resources.displayMetrics.widthPixels.toFloat()
-                  val h = resources.displayMetrics.heightPixels.toFloat()
-                  val x = w * xRatio.coerceIn(0f, 1f)
-                  val y = h * yRatio.coerceIn(0f, 1f)
-                  return dispatch(x, y, x, y, 80L)
-              }
-
-              private fun dispatch(sx: Float, sy: Float, ex: Float, ey: Float, dur: Long): Boolean {
-                  val path = Path().apply { moveTo(sx, sy); lineTo(ex, ey) }
-                  val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
-                  val desc = GestureDescription.Builder().addStroke(stroke).build()
-                  return dispatchGesture(desc, null, null)
-              }
-
-              fun performGlobal(action: String): Boolean = when (action.uppercase()) {
-                  "BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
-                  "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
-                  "RECENTS" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
-                  "NOTIFICATIONS" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-                  "QUICK_SETTINGS" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-                  else -> false
-              }
-
-              companion object {
-                  @Volatile var instance: VoiceAccessibilityService? = null
-              }
-          }
-          EOF
-
-          # FIX 3: ActionExecutor.kt (complete, untruncated)
-          cat > "$DEST/actions/ActionExecutor.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.actions
-
-          import android.Manifest
           import android.content.Context
           import android.content.Intent
-          import android.content.pm.PackageManager
-          import android.hardware.camera2.CameraCharacteristics
-          import android.hardware.camera2.CameraManager
-          import android.media.AudioManager
-          import android.net.Uri
-          import android.os.Build
-          import android.provider.AlarmClock
-          import android.provider.ContactsContract
-          import android.provider.Settings
-          import android.telephony.SmsManager
-          import android.view.KeyEvent
-          import androidx.core.content.ContextCompat
-          import com.mobeen786mughal.voiceassistant.brain.Command
-          import com.mobeen786mughal.voiceassistant.service.AccessibilityBridge
-          import com.mobeen786mughal.voiceassistant.tts.TtsManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import java.util.Locale
 
-          class ActionExecutor(
-              private val context: Context,
-              private val tts: TtsManager? = null
-          ) {
-              var onToggleStealth: ((Boolean) -> Unit)? = null
-              @Volatile var stealthMode: Boolean = false
+          object MyraVoiceEngine {
 
-              fun execute(cmd: Command, onLocationReply: ((String) -> Unit)? = null): String = when (cmd) {
-                  is Command.OpenApp -> openApp(cmd.appName)
-                  is Command.Call -> call(cmd.target)
-                  is Command.SendSms -> sendSms(cmd.target, cmd.message)
-                  is Command.SetAlarm -> setAlarm(cmd.hour, cmd.minute)
-                  is Command.ToggleSetting -> toggleSetting(cmd.setting, cmd.enable)
-                  is Command.TapText -> tapText(cmd.text)
-                  is Command.TypeText -> typeText(cmd.text)
-                  is Command.Scroll -> scroll(cmd.forward)
-                  is Command.Swipe -> swipe(cmd.direction)
-                  is Command.TapPoint -> tapPoint(cmd.x, cmd.y)
-                  is Command.GlobalAction -> globalAction(cmd.action)
-                  is Command.MediaControl -> mediaControl(cmd.action)
-                  is Command.VolumeControl -> volumeControl(cmd.up)
-                  is Command.Navigate -> "Navigation set kar rahi hoon: ${cmd.destination}"
-                  Command.WhereAmI -> "Location check kar rahi hoon..."
-                  Command.StopNavigation -> "Navigation band kar di"
-                  is Command.StealthMode -> {
-                      stealthMode = cmd.enable
-                      onToggleStealth?.invoke(cmd.enable)
-                      if (cmd.enable) "Stealth mode on" else "Stealth mode off"
-                  }
-                  Command.ReadScreen -> AccessibilityBridge.getScreenContext()
-                  Command.Stop -> "Theek hai, ruk gayi"
-                  is Command.Chat -> cmd.reply
-              }
+              enum class Mode { STOPPED, WAKE_LISTENING, COMMAND_LISTENING, PROCESSING }
 
-              private fun openApp(appName: String): String {
-                  val q = appName.lowercase().trim()
-                  if (q.isBlank()) return "App ka naam batao"
-                  val aliases = mapOf(
-                      "youtube" to "com.google.android.youtube",
-                      "whatsapp" to "com.whatsapp",
-                      "chrome" to "com.android.chrome",
-                      "camera" to "com.android.camera2",
-                      "settings" to "com.android.settings",
-                      "instagram" to "com.instagram.android",
-                      "facebook" to "com.facebook.katana",
-                      "maps" to "com.google.android.apps.maps",
-                      "gmail" to "com.google.android.gm",
-                      "spotify" to "com.spotify.music",
-                      "clock" to "com.google.android.deskclock",
-                      "calculator" to "com.google.android.calculator",
-                      "photos" to "com.google.android.apps.photos",
-                      "phone" to "com.google.android.dialer",
-                      "messages" to "com.google.android.apps.messaging"
-                  )
-                  val pm = context.packageManager
-                  val pkg = aliases.entries.firstOrNull { q.contains(it.key) || it.key.contains(q) }?.value
-                  if (pkg != null) {
-                      pm.getLaunchIntentForPackage(pkg)?.apply {
-                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                          context.startActivity(this)
-                          return "$appName khol rahi hoon"
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private var recognizer: SpeechRecognizer? = null
+              private var appContext: Context? = null
+              private var localeTag: String = "en-IN"
+
+              @Volatile
+              private var mode: Mode = Mode.STOPPED
+              @Volatile
+              private var wakeEnabled: Boolean = false
+              @Volatile
+              private var retryCount: Int = 0
+
+              private var onWakeCallback: ((String) -> Unit)? = null
+              private var onPartialCallback: ((String) -> Unit)? = null
+              private var onCommandCallback: ((String) -> Unit)? = null
+              private var onErrorCallback: ((String) -> Unit)? = null
+              private var pendingRestart: Runnable? = null
+
+              private val wakeRegex = Regex("""\b(myra|maira|meera|myraa|mira)\b""", RegexOption.IGNORE_CASE)
+
+              private val listener = object : RecognitionListener {
+                  override fun onReadyForSpeech(params: Bundle?) {}
+                  override fun onBeginningOfSpeech() {}
+                  override fun onRmsChanged(rmsdB: Float) {}
+                  override fun onBufferReceived(buffer: ByteArray?) {}
+                  override fun onEndOfSpeech() {}
+
+                  override fun onError(error: Int) {
+                      when (error) {
+                          SpeechRecognizer.ERROR_NO_MATCH,
+                          SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                              retryCount = 0
+                              scheduleRestart(if (mode == Mode.COMMAND_LISTENING) 300L else 350L)
+                          }
+                          SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                          SpeechRecognizer.ERROR_CLIENT,
+                          SpeechRecognizer.ERROR_AUDIO -> {
+                              retryCount++
+                              if (mode == Mode.COMMAND_LISTENING && retryCount <= 1) {
+                                  scheduleRestart(700L)
+                              } else {
+                                  retryCount = 0
+                                  if (mode == Mode.COMMAND_LISTENING) {
+                                      mainHandler.post { onErrorCallback?.invoke("Suno... phir se bolo") }
+                                      setModeForRestart(Mode.WAKE_LISTENING, 800L)
+                                  } else if (wakeEnabled) {
+                                      scheduleRestart(800L)
+                                  }
+                              }
+                          }
+                          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                              mainHandler.post { onErrorCallback?.invoke("Mic permission chahiye") }
+                          }
+                          else -> scheduleRestart(500L)
                       }
                   }
-                  return try {
-                      val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                      val match = pm.queryIntentActivities(intent, 0).firstOrNull { it.loadLabel(pm).toString().lowercase().contains(q) }
-                      if (match != null) {
-                          context.startActivity(Intent().setClassName(match.activityInfo.packageName, match.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                          "${match.loadLabel(pm)} khol rahi hoon"
-                      } else "$appName nahi mila"
-                  } catch (e: Exception) { "App open fail: ${e.localizedMessage}" }
+
+                  override fun onResults(results: Bundle?) {
+                      val text = results
+                          ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                          ?.firstOrNull()
+                          ?.trim()
+                          .orEmpty()
+
+                      if (text.isBlank()) {
+                          scheduleRestart(300L)
+                          return
+                      }
+
+                      when (mode) {
+                          Mode.WAKE_LISTENING -> {
+                              val match = wakeRegex.find(text)
+                              if (match != null) {
+                                  val trailing = text.substring(match.range.last + 1)
+                                      .trim()
+                                      .trimStart(',', '.', ' ', ':', '-')
+                                  if (trailing.length >= 2) {
+                                      mode = Mode.PROCESSING
+                                      mainHandler.post { onWakeCallback?.invoke(trailing) }
+                                  } else {
+                                      mode = Mode.PROCESSING
+                                      mainHandler.post { onWakeCallback?.invoke("") }
+                                  }
+                              } else {
+                                  scheduleRestart(250L)
+                              }
+                          }
+                          Mode.COMMAND_LISTENING -> {
+                              mode = Mode.PROCESSING
+                              retryCount = 0
+                              mainHandler.post { onCommandCallback?.invoke(text) }
+                          }
+                          else -> {}
+                      }
+                  }
+
+                  override fun onPartialResults(partialResults: Bundle?) {
+                      if (mode == Mode.COMMAND_LISTENING) {
+                          val p = partialResults
+                              ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                              ?.firstOrNull()
+                              ?.trim()
+                              .orEmpty()
+                          if (p.isNotBlank()) {
+                              mainHandler.post { onPartialCallback?.invoke(p) }
+                          }
+                      }
+                  }
+
+                  override fun onEvent(eventType: Int, params: Bundle?) {}
               }
 
-              private fun call(target: String): String {
-                  val number = resolveNumber(target) ?: return "Contact nahi mila: $target"
-                  val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-                  val action = if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL
-                  return try {
-                      context.startActivity(Intent(action, Uri.parse("tel:${Uri.encode(number)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                      if (granted) "Call kar rahi hoon $target ko" else "Dialer khol diya"
-                  } catch (e: Exception) { "Call fail: ${e.localizedMessage}" }
+              private fun ensureRecognizer(context: Context) {
+                  val ctx = context.applicationContext
+                  appContext = ctx
+                  if (recognizer == null) {
+                      recognizer = SpeechRecognizer.createSpeechRecognizer(ctx).also {
+                          it.setRecognitionListener(listener)
+                      }
+                  }
               }
 
-              private fun sendSms(target: String, message: String): String {
-                  val number = resolveNumber(target) ?: target.takeIf { it.filter(Char::isDigit).length >= 5 } ?: return "Contact nahi mila: $target"
-                  if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
+              private fun cancelPending() {
+                  pendingRestart?.let { mainHandler.removeCallbacks(it) }
+                  pendingRestart = null
+              }
+
+              private fun scheduleRestart(delayMs: Long) {
+                  cancelPending()
+                  val ctx = appContext ?: return
+                  val targetMode = mode
+                  if (targetMode != Mode.WAKE_LISTENING && targetMode != Mode.COMMAND_LISTENING) return
+                  val r = Runnable {
+                      if (mode == targetMode) startListeningInternal(ctx, targetMode)
+                  }
+                  pendingRestart = r
+                  mainHandler.postDelayed(r, delayMs)
+              }
+
+              private fun setModeForRestart(newMode: Mode, delayMs: Long) {
+                  mode = newMode
+                  scheduleRestart(delayMs)
+              }
+
+              fun enableWakeWord(context: Context, locale: String = "en-IN", onWake: (String) -> Unit) {
+                  mainHandler.post {
+                      wakeEnabled = true
+                      localeTag = locale
+                      onWakeCallback = onWake
+                      ensureRecognizer(context)
+                      if (mode != Mode.COMMAND_LISTENING && mode != Mode.PROCESSING) {
+                          mode = Mode.WAKE_LISTENING
+                          retryCount = 0
+                          cancelPending()
+                          recognizer?.cancel()
+                          scheduleRestart(250L)
+                      }
+                  }
+              }
+
+              fun disableWakeWord() {
+                  mainHandler.post {
+                      wakeEnabled = false
+                      if (mode == Mode.WAKE_LISTENING) {
+                          mode = Mode.STOPPED
+                          cancelPending()
+                          recognizer?.cancel()
+                      }
+                  }
+              }
+
+              fun listenForCommand(
+                  context: Context,
+                  locale: String = "en-IN",
+                  onPartial: (String) -> Unit,
+                  onResult: (String) -> Unit,
+                  onError: (String) -> Unit
+              ) {
+                  mainHandler.post {
+                      localeTag = locale
+                      onPartialCallback = onPartial
+                      onCommandCallback = onResult
+                      onErrorCallback = onError
+                      ensureRecognizer(context)
+                      mode = Mode.COMMAND_LISTENING
+                      retryCount = 0
+                      cancelPending()
+                      recognizer?.cancel()
+                      scheduleRestart(220L)
+                  }
+              }
+
+              fun stopCommandListeningAndResumeWake(delayMs: Long = 500L) {
+                  mainHandler.post {
+                      cancelPending()
+                      recognizer?.cancel()
+                      if (wakeEnabled) {
+                          mode = Mode.WAKE_LISTENING
+                          retryCount = 0
+                          scheduleRestart(delayMs)
+                      } else {
+                          mode = Mode.STOPPED
+                      }
+                  }
+              }
+
+              fun pauseWakeOnly() {
+                  mainHandler.post {
+                      if (mode == Mode.WAKE_LISTENING) {
+                          mode = Mode.PROCESSING
+                          cancelPending()
+                          recognizer?.cancel()
+                      }
+                  }
+              }
+
+              private fun startListeningInternal(ctx: Context, targetMode: Mode) {
+                  val sr = recognizer ?: return
+                  val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+                      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, targetMode == Mode.COMMAND_LISTENING)
+                      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                  }
+                  try {
+                      sr.startListening(intent)
+                  } catch (_: Exception) {
+                      scheduleRestart(800L)
+                  }
+              }
+          }
+          EOF
+
+          # Keep WakeWordManager as thin wrapper over MyraVoiceEngine
+          cat > "$DEST/speech/WakeWordManager.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.speech
+
+          import android.content.Context
+
+          class WakeWordManager(
+              private val context: Context,
+              private val localeTag: String = "en-IN",
+              private val onWakeWord: (String) -> Unit
+          ) {
+              fun start() = MyraVoiceEngine.enableWakeWord(context, localeTag, onWakeWord)
+              fun stop() = MyraVoiceEngine.disableWakeWord()
+              fun pause() = MyraVoiceEngine.pauseWakeOnly()
+              fun resume() = MyraVoiceEngine.stopCommandListeningAndResumeWake(400L)
+          }
+          EOF
+
+          cat > "$DEST/speech/SpeechRecognizerManager.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.speech
+
+          import android.content.Context
+
+          class SpeechRecognizerManager(
+              private val context: Context,
+              private val localeTag: String = "en-IN",
+              private val onPartial: (String) -> Unit = {},
+              private val onResult: (String) -> Unit,
+              private val onError: (String) -> Unit
+          ) {
+              fun startListening() {
+                  MyraVoiceEngine.listenForCommand(context, localeTag, onPartial, onResult, onError)
+              }
+              fun stopListening() {
+                  MyraVoiceEngine.stopCommandListeningAndResumeWake(400L)
+              }
+              fun destroy() {}
+          }
+          EOF
+
+          # --- FIX: Real Filament 3D GLB Renderer (Shows uploaded uruha_rushia GLB!) ---
+          cat > "$DEST/render/MyraGLView.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.render
+
+          import android.content.Context
+          import android.graphics.PixelFormat
+          import android.graphics.SurfaceTexture
+          import android.opengl.Matrix
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Choreographer
+          import android.view.TextureView
+          import android.widget.FrameLayout
+          import com.google.android.filament.Camera
+          import com.google.android.filament.ClearOptions
+          import com.google.android.filament.Engine
+          import com.google.android.filament.Filament
+          import com.google.android.filament.IndirectLight
+          import com.google.android.filament.LightManager
+          import com.google.android.filament.Renderer
+          import com.google.android.filament.Scene
+          import com.google.android.filament.SwapChain
+          import com.google.android.filament.View
+          import com.google.android.filament.gltfio.AssetLoader
+          import com.google.android.filament.gltfio.FilamentAsset
+          import com.google.android.filament.gltfio.ResourceLoader
+          import com.google.android.filament.gltfio.UbershaderProvider
+          import java.nio.ByteBuffer
+          import java.util.concurrent.Executors
+          import kotlin.math.max
+          import kotlin.math.sin
+
+          class MyraGLView(context: Context) : FrameLayout(context) {
+
+              private val textureView = TextureView(context).apply {
+                  isOpaque = false
+                  layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+              }
+
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private val loaderExecutor = Executors.newSingleThreadExecutor()
+
+              private var engine: Engine? = null
+              private var renderer: Renderer? = null
+              private var scene: Scene? = null
+              private var view: View? = null
+              private var camera: Camera? = null
+              private var swapChain: SwapChain? = null
+              private var assetLoader: AssetLoader? = null
+              private var resourceLoader: ResourceLoader? = null
+              private var asset: FilamentAsset? = null
+              private var indirectLight: IndirectLight? = null
+
+              private var modelCenterX = 0f
+              private var modelCenterY = 0f
+              private var modelCenterZ = 0f
+              private var modelScale = 1f
+
+              private var animTime = 0f
+              private var lastFrameNanos = 0L
+              private var frameCallbackActive = false
+              private var surfaceW = 1
+              private var surfaceH = 1
+
+              @Volatile private var listening = false
+              @Volatile private var processing = false
+              @Volatile private var speaking = false
+              @Volatile private var modelLoaded = false
+              @Volatile private var attached = false
+              @Volatile private var destroyed = false
+
+              private val frameCallback = object : Choreographer.FrameCallback {
+                  override fun doFrame(frameTimeNanos: Long) {
+                      if (destroyed || !attached) return
+                      val now = System.nanoTime()
+                      if (lastFrameNanos == 0L) lastFrameNanos = now
+                      val dt = ((now - lastFrameNanos).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
+                      lastFrameNanos = now
+                      animTime += dt
+                      drawFrame(frameTimeNanos)
+                      if (!destroyed && attached) {
+                          Choreographer.getInstance().postFrameCallback(this)
+                      } else {
+                          frameCallbackActive = false
+                      }
+                  }
+              }
+
+              init {
+                  addView(textureView)
+                  textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                      override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                          surfaceW = max(width, 1)
+                          surfaceH = max(height, 1)
+                          initEngine(surface)
+                      }
+                      override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                          surfaceW = max(width, 1)
+                          surfaceH = max(height, 1)
+                          updateCameraProjection()
+                      }
+                      override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                          releaseEngine()
+                          return true
+                      }
+                      override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+                  }
+              }
+
+              fun setVisualState(isListening: Boolean, isProcessing: Boolean, isSpeaking: Boolean) {
+                  listening = isListening
+                  processing = isProcessing
+                  speaking = isSpeaking
+              }
+
+              fun onResumeView() {
+                  attached = true
+                  if (!frameCallbackActive && !destroyed) {
+                      frameCallbackActive = true
+                      lastFrameNanos = 0L
+                      Choreographer.getInstance().postFrameCallback(frameCallback)
+                  }
+              }
+
+              fun onPauseView() {
+                  attached = false
+                  frameCallbackActive = false
+                  Choreographer.getInstance().removeFrameCallback(frameCallback)
+              }
+
+              private fun initEngine(surface: SurfaceTexture) {
+                  try {
+                      Filament.init()
+                  } catch (_: Throwable) {}
+
+                  val eng = Engine.create()
+                  engine = eng
+
+                  val rend = eng.createRenderer()
+                  renderer = rend
+
+                  val sc = eng.createScene()
+                  scene = sc
+
+                  val v = eng.createView()
+                  view = v
+                  v.scene = sc
+                  v.isPostProcessingEnabled = false
+
+                  val co = ClearOptions()
+                  co.clear = true
+                  co.clearColor[0] = 0f
+                  co.clearColor[1] = 0f
+                  co.clearColor[2] = 0f
+                  co.clearColor[3] = 0f
+                  rend.clearOptions = co
+
+                  val entityManager = eng.createEntityManager()
+                  val camEntity = entityManager.create()
+                  val cam = eng.createCamera(camEntity)
+                  camera = cam
+                  v.camera = cam
+
+                  // Indirect ambient light so PBR textures look bright
+                  try {
+                      val sh = floatArrayOf(0.65f, 0.58f, 0.95f)
+                      val ibl = IndirectLight.Builder()
+                          .irradiance(1, sh)
+                          .intensity(32000f)
+                          .build(eng)
+                      indirectLight = ibl
+                      sc.indirectLight = ibl
+                  } catch (_: Throwable) {}
+
+                  // Key light
+                  try {
+                      val lm = eng.createLightManager()
+                      val keyEnt = entityManager.create()
+                      val keyLight = lm.createLight(keyEnt)
+                      keyLight.setColor(1f, 0.96f, 1f)
+                      keyLight.setIntensity(110000f)
+                      keyLight.setDirection(-0.35f, -0.75f, -0.55f)
+                      sc.addEntity(keyEnt)
+
+                      val rimEnt = entityManager.create()
+                      val rimLight = lm.createLight(rimEnt)
+                      rimLight.setColor(0.65f, 0.45f, 1f)
+                      rimLight.setIntensity(70000f)
+                      rimLight.setDirection(0.6f, 0.2f, 0.8f)
+                      sc.addEntity(rimEnt)
+                  } catch (_: Throwable) {}
+
+                  val swap = eng.createSwapChain(surface)
+                  swapChain = swap
+                  rend.swapChain = swap
+
+                  updateCameraProjection()
+                  attached = true
+
+                  val provider = UbershaderProvider(eng)
+                  val al = AssetLoader(eng, provider, entityManager)
+                  assetLoader = al
+                  resourceLoader = ResourceLoader(context.assets, eng)
+
+                  if (!frameCallbackActive) {
+                      frameCallbackActive = true
+                      lastFrameNanos = 0L
+                      Choreographer.getInstance().postFrameCallback(frameCallback)
+                  }
+
+                  loadGlbModel(eng, al)
+              }
+
+              private fun updateCameraProjection() {
+                  val cam = camera ?: return
+                  val aspect = surfaceW.toFloat() / surfaceH.toFloat()
+                  cam.setProjection(34.0, aspect.toDouble(), 0.1, 100.0, Camera.Fov.VERTICAL)
+                  cam.lookAt(0.0, 0.15, 4.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+              }
+
+              private fun loadGlbModel(eng: Engine, al: AssetLoader) {
+                  loaderExecutor.execute {
                       try {
-                          @Suppress("DEPRECATION")
-                          SmsManager.getDefault().sendTextMessage(number, null, message, null, null)
-                          return "SMS bhej diya $target ko"
+                          val names = context.assets.list("")?.toList().orEmpty()
+                          val target = when {
+                              "myra.glb" in names -> "myra.glb"
+                              else -> names.firstOrNull { it.endsWith(".glb", true) }
+                          } ?: return@execute
+
+                          val bytes = context.assets.open(target).use { it.readBytes() }
+                          val direct = ByteBuffer.allocateDirect(bytes.size)
+                          direct.put(bytes)
+                          direct.rewind()
+
+                          mainHandler.post {
+                              if (destroyed) return@post
+                              try {
+                                  val loaded = al.createAsset(direct)
+                                  val rl = resourceLoader
+                                  if (rl != null) {
+                                      rl.loadResources(loaded)
+                                  }
+                                  val bb = loaded.boundingBox
+                                  val cx = (bb.center[0])
+                                  val cy = (bb.center[1])
+                                  val cz = (bb.center[2])
+                                  val hx = bb.halfExtent[0]
+                                  val hy = bb.halfExtent[1]
+                                  val hz = bb.halfExtent[2]
+                                  val maxHalf = max(hx, max(hy, hz)).coerceAtLeast(0.01f)
+                                  val scale = 0.92f / maxHalf
+
+                                  modelCenterX = cx
+                                  modelCenterY = cy
+                                  modelCenterZ = cz
+                                  modelScale = scale
+
+                                  scene?.addEntities(loaded.entities)
+                                  asset = loaded
+                                  modelLoaded = true
+                              } catch (_: Throwable) {
+                                  modelLoaded = false
+                              }
+                          }
+                      } catch (_: Throwable) {}
+                  }
+              }
+
+              private fun drawFrame(frameTimeNanos: Long) {
+                  val rend = renderer ?: return
+                  val swap = swapChain ?: return
+                  val v = view ?: return
+                  val sc = scene ?: return
+
+                  val currentAsset = asset
+                  if (modelLoaded && currentAsset != null) {
+                      val pulse = when {
+                          listening -> 1.06f + 0.04f * sin(animTime * 6f)
+                          processing -> 1.03f + 0.03f * sin(animTime * 9f)
+                          speaking -> 1.05f + 0.04f * sin(animTime * 11f)
+                          else -> 1.0f + 0.015f * sin(animTime * 2.0f)
+                      }
+                      val rotSpeed = when {
+                          processing -> 85f
+                          listening -> 42f
+                          speaking -> 62f
+                          else -> 20f
+                      }
+
+                      val rotM = FloatArray(16)
+                      val transM = FloatArray(16)
+                      val scaleM = FloatArray(16)
+                      val tmpM = FloatArray(16)
+                      val modelM = FloatArray(16)
+
+                      Matrix.setIdentityM(rotM, 0)
+                      Matrix.rotateM(rotM, 0, (animTime * rotSpeed) % 360f, 0f, 1f, 0f)
+                      Matrix.rotateM(rotM, 0, -4f + 2f * sin(animTime * 0.9f), 1f, 0f, 0f)
+
+                      Matrix.setIdentityM(transM, 0)
+                      Matrix.translateM(transM, 0, -modelCenterX, -modelCenterY, -modelCenterZ)
+
+                      val s = modelScale * pulse
+                      Matrix.setIdentityM(scaleM, 0)
+                      Matrix.scaleM(scaleM, 0, s, s, s)
+
+                      Matrix.multiplyMM(tmpM, 0, transM, 0, scaleM, 0)
+                      Matrix.multiplyMM(modelM, 0, rotM, 0, tmpM, 0)
+
+                      try {
+                          engTransform(engine)?.setTransform(currentAsset.root, modelM)
+                      } catch (_: Throwable) {}
+                  }
+
+                  try {
+                      if (rend.beginFrame(swap, frameTimeNanos)) {
+                          rend.render(v)
+                          rend.endFrame()
+                      }
+                  } catch (_: Throwable) {}
+              }
+
+              private fun engTransform(eng: Engine?) = eng?.transformManager
+
+              private fun releaseEngine() {
+                  attached = false
+                  frameCallbackActive = false
+                  try { Choreographer.getInstance().removeFrameCallback(frameCallback) } catch (_: Throwable) {}
+                  try { asset?.let { assetLoader?.destroyAsset(it) } } catch (_: Throwable) {}
+                  asset = null
+                  modelLoaded = false
+                  try { indirectLight?.let { engine?.destroyIndirectLight(it) } } catch (_: Throwable) {}
+                  indirectLight = null
+                  try { swapChain?.let { engine?.destroySwapChain(it) } } catch (_: Throwable) {}
+                  swapChain = null
+                  try { renderer?.let { engine?.destroyRenderer(it) } } catch (_: Throwable) {}
+                  renderer = null
+                  try { view?.let { engine?.destroyView(it) } } catch (_: Throwable) {}
+                  view = null
+                  try { scene?.let { engine?.destroyScene(it) } } catch (_: Throwable) {}
+                  scene = null
+                  try { engine?.destroy() } catch (_: Throwable) {}
+                  engine = null
+              }
+
+              override fun onDetachedFromWindow() {
+                  destroyed = true
+                  releaseEngine()
+                  loaderExecutor.shutdownNow()
+                  super.onDetachedFromWindow()
+              }
+          }
+          EOF
+
+          # Keep MyraModelLoader valid (compat)
+          cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.render
+          import android.content.Context
+          data class MyraMesh(val vertices: FloatArray, val normals: FloatArray, val indices: IntArray)
+          object MyraModelLoader {
+              fun loadFromAssets(context: Context): MyraMesh = MyraMesh(floatArrayOf(), floatArrayOf(), intArrayOf())
+              fun generateSphereMesh(): MyraMesh = MyraMesh(floatArrayOf(), floatArrayOf(), intArrayOf())
+          }
+          EOF
+
+          # --- FIX: Force Cosmic Dark Theme ---
+          cat > "$DEST/ui/theme/Theme.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.ui.theme
+
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.darkColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.graphics.Color
+
+          private val MyraCosmicScheme = darkColorScheme(
+              primary = Color(0xFF8B5CF6),
+              onPrimary = Color.White,
+              primaryContainer = Color(0xFF4C1D95),
+              onPrimaryContainer = Color(0xFFEDE9FE),
+              secondary = Color(0xFF38BDF8),
+              onSecondary = Color(0xFF082F49),
+              secondaryContainer = Color(0xFF0C4A6E),
+              onSecondaryContainer = Color(0xFFE0F2FE),
+              tertiary = Color(0xFFC084FC),
+              background = Color(0xFF070610),
+              onBackground = Color(0xFFF5F3FF),
+              surface = Color(0xFF120F24),
+              onSurface = Color(0xFFEDE9FE),
+              surfaceVariant = Color(0xFF1E1938),
+              onSurfaceVariant = Color(0xFFC4B5FD),
+              error = Color(0xFFFB7185)
+          )
+
+          @Composable
+          fun VoiceAssistantTheme(
+              darkTheme: Boolean = true,
+              content: @Composable () -> Unit
+          ) {
+              MaterialTheme(
+                  colorScheme = MyraCosmicScheme,
+                  content = content
+              )
+          }
+          EOF
+
+          cat > "$DEST/ui/MyraOrb3D.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.ui
+
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.DisposableEffect
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.viewinterop.AndroidView
+          import com.mobeen786mughal.voiceassistant.render.MyraGLView
+
+          @Composable
+          fun MyraOrb3D(
+              isListening: Boolean,
+              isProcessing: Boolean,
+              isSpeaking: Boolean,
+              modifier: Modifier = Modifier,
+              size: Dp = 260.dp
+          ) {
+              Box(modifier = modifier.size(size)) {
+                  AndroidView(
+                      modifier = Modifier.matchParentSize(),
+                      factory = { ctx ->
+                          MyraGLView(ctx).apply {
+                              setVisualState(isListening, isProcessing, isSpeaking)
+                              onResumeView()
+                          }
+                      },
+                      update = { glView ->
+                          glView.setVisualState(isListening, isProcessing, isSpeaking)
+                      }
+                  )
+              }
+          }
+          EOF
+
+          # --- Restore real LocationEngine ---
+          cat > "$DEST/location/LocationEngine.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.location
+
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.location.Address
+          import android.location.Geocoder
+          import android.location.Location
+          import android.location.LocationListener
+          import android.location.LocationManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import com.mobeen786mughal.voiceassistant.brain.HttpClient
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.SupervisorJob
+          import kotlinx.coroutines.launch
+          import okhttp3.Request
+          import org.json.JSONObject
+          import java.net.URLEncoder
+          import java.util.Locale
+          import kotlin.math.roundToInt
+
+          data class NavStep(val instruction: String, val distanceMeters: Double, val lat: Double, val lon: Double)
+
+          class LocationEngine(private val context: Context) {
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+              private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+              private var listener: LocationListener? = null
+
+              @Volatile private var navSteps: List<NavStep> = emptyList()
+              @Volatile private var currentStepIndex: Int = 0
+              @Volatile private var navDestinationLat: Double? = null
+              @Volatile private var navDestinationLon: Double? = null
+              @Volatile private var lastSpokenStepIndex: Int = -1
+              @Volatile private var navigationActive: Boolean = false
+
+              var onGuidance: ((String) -> Unit)? = null
+
+              fun stopNavigation() {
+                  navigationActive = false
+                  navSteps = emptyList()
+                  currentStepIndex = 0
+                  lastSpokenStepIndex = -1
+                  removeUpdates()
+              }
+
+              @SuppressLint("MissingPermission")
+              private fun getBestLastKnown(): Location? {
+                  val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+                  var best: Location? = null
+                  for (p in providers) {
+                      try {
+                          val loc = locationManager.getLastKnownLocation(p)
+                          if (loc != null && (best == null || loc.time > best.time)) best = loc
                       } catch (_: Exception) {}
                   }
-                  return try {
-                      context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
-                          putExtra("sms_body", message); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                      })
-                      "SMS draft khol diya"
-                  } catch (e: Exception) { "SMS fail: ${e.localizedMessage}" }
+                  return best
               }
 
-              private fun setAlarm(hour: Int, minute: Int): String {
-                  if (hour !in 0..23 || minute !in 0..59) return "Alarm time galat hai"
-                  return try {
-                      context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                          putExtra(AlarmClock.EXTRA_HOUR, hour); putExtra(AlarmClock.EXTRA_MINUTES, minute); putExtra(AlarmClock.EXTRA_SKIP_UI, true); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                      })
-                      "Alarm set: ${"%02d:%02d".format(hour, minute)}"
-                  } catch (e: Exception) { "Alarm fail: ${e.localizedMessage}" }
-              }
-
-              private fun toggleSetting(setting: String, enable: Boolean): String = when (setting) {
-                  "flashlight" -> toggleTorch(enable)
-                  "wifi" -> openSettingsPanel("wifi")
-                  "bluetooth" -> openSettingsPanel("bluetooth")
-                  else -> "Setting samajh nahi aayi"
-              }
-
-              private fun openSettingsPanel(type: String): String = try {
-                  val intent = if (type == "wifi" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Intent(Settings.Panel.ACTION_WIFI)
-                  else if (type == "wifi") Intent(Settings.ACTION_WIFI_SETTINGS) else Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-                  context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                  if (type == "wifi") "WiFi panel khol diya" else "Bluetooth settings khol di"
-              } catch (_: Exception) { "Settings open nahi hui" }
-
-              private fun toggleTorch(enable: Boolean): String = try {
-                  val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                  val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } ?: return "Flashlight nahi hai"
-                  cm.setTorchMode(id, enable)
-                  if (enable) "Flashlight on" else "Flashlight off"
-              } catch (e: Exception) { "Flashlight fail: ${e.localizedMessage}" }
-
-              private fun tapText(text: String): String =
-                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
-                  else if (AccessibilityBridge.clickByText(text)) "Tap kiya: $text" else "Screen pe nahi mila: $text"
-
-              private fun typeText(text: String): String =
-                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
-                  else if (AccessibilityBridge.typeText(text)) "Type kar diya: $text" else "Koi input field nahi mila"
-
-              private fun scroll(forward: Boolean): String =
-                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
-                  else if (AccessibilityBridge.scroll(forward)) if (forward) "Scroll down" else "Scroll up" else "Scroll fail"
-
-              private fun swipe(direction: String): String =
-                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
-                  else if (AccessibilityBridge.swipe(direction)) "Swipe $direction" else "Swipe fail"
-
-              private fun tapPoint(x: Float, y: Float): String =
-                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
-                  else if (AccessibilityBridge.tapAt(x, y)) "Tap at (${(x * 100).toInt()}%, ${(y * 100).toInt()}%)" else "Tap fail"
-
-              private fun globalAction(action: String): String =
-                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
-                  else if (AccessibilityBridge.globalAction(action)) "Action: $action" else "Global action fail"
-
-              private fun mediaControl(action: String): String {
-                  val keyCode = when (action.uppercase()) {
-                      "PLAY" -> KeyEvent.KEYCODE_MEDIA_PLAY
-                      "PAUSE" -> KeyEvent.KEYCODE_MEDIA_PAUSE
-                      "NEXT" -> KeyEvent.KEYCODE_MEDIA_NEXT
-                      "PREVIOUS" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
-                      else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+              @SuppressLint("MissingPermission")
+              private fun requestFreshLocation(callback: (Location?) -> Unit) {
+                  val last = getBestLastKnown()
+                  if (last != null) { callback(last); return }
+                  val provider = when {
+                      locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                      locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                      else -> null
                   }
-                  return try {
-                      val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                      am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-                      am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-                      "Media $action"
-                  } catch (e: Exception) { "Media fail: ${e.localizedMessage}" }
+                  if (provider == null) { callback(null); return }
+
+                  var done = false
+                  val tempListener = object : LocationListener {
+                      override fun onLocationChanged(location: Location) {
+                          if (!done) {
+                              done = true
+                              try { locationManager.removeUpdates(this) } catch (_: Exception) {}
+                              callback(location)
+                          }
+                      }
+                      override fun onProviderDisabled(provider: String) { if (!done) { done = true; callback(getBestLastKnown()) } }
+                      @Deprecated("Deprecated") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                      override fun onProviderEnabled(provider: String) {}
+                  }
+                  try { locationManager.requestSingleUpdate(provider, tempListener, Looper.getMainLooper()) }
+                  catch (_: Exception) { callback(getBestLastKnown()); return }
+
+                  mainHandler.postDelayed({
+                      if (!done) {
+                          done = true
+                          try { locationManager.removeUpdates(tempListener) } catch (_: Exception) {}
+                          callback(getBestLastKnown())
+                      }
+                  }, 3500)
               }
 
-              private fun volumeControl(up: Boolean): String = try {
-                  val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                  am.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-                  if (up) "Volume up" else "Volume down"
-              } catch (e: Exception) { "Volume fail: ${e.localizedMessage}" }
+              fun getWhereAmI(onResult: (String) -> Unit) {
+                  scope.launch {
+                      var loc: Location? = null
+                      val latch = java.util.concurrent.CountDownLatch(1)
+                      mainHandler.post { requestFreshLocation { loc = it; latch.countDown() } }
+                      latch.await()
+                      val location = loc
+                      if (location == null) {
+                          mainHandler.post { onResult("Location abhi available nahi hai. GPS on karo.") }
+                          return@launch
+                      }
+                      val readable = reverseGeocode(location.latitude, location.longitude)
+                      val acc = location.accuracy.roundToInt()
+                      val msg = "Aap abhi yahan hain: $readable. Coordinates: ${"%.5f".format(location.latitude)}, ${"%.5f".format(location.longitude)}, accuracy lagbhag $acc meter."
+                      mainHandler.post { onResult(msg) }
+                  }
+              }
 
-              private fun resolveNumber(target: String): String? {
-                  val digits = target.filter { it.isDigit() || it == '+' }
-                  if (digits.length >= 5) return digits
-                  if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+              fun startNavigation(destinationQuery: String, onResult: (String) -> Unit) {
+                  scope.launch {
+                      var startLoc = getBestLastKnown()
+                      if (startLoc == null) {
+                          val latch = java.util.concurrent.CountDownLatch(1)
+                          mainHandler.post { requestFreshLocation { startLoc = it; latch.countDown() } }
+                          latch.await()
+                      }
+                      val loc = startLoc
+                      if (loc == null) {
+                          mainHandler.post { onResult("Pehle GPS location chahiye. Location on karo.") }
+                          return@launch
+                      }
+                      val dest = forwardGeocode(destinationQuery)
+                      if (dest == null) {
+                          mainHandler.post { onResult("Destination nahi mila: $destinationQuery") }
+                          return@launch
+                      }
+                      val url = "https://router.project-osrm.org/route/v1/driving/${loc.longitude},${loc.latitude};${dest.second},${dest.first}?overview=false&steps=true"
+                      try {
+                          val req = Request.Builder().url(url).header("User-Agent", "MyraVoiceAssistant/3.2").build()
+                          val raw = HttpClient.client.newCall(req).execute().use { if (it.isSuccessful) it.body?.string().orEmpty() else "" }
+                          val route = JSONObject(raw).optJSONArray("routes")?.optJSONObject(0)
+                          if (route == null) { mainHandler.post { onResult("Route nahi mila.") }; return@launch }
+                          val distKm = route.optDouble("distance", 0.0) / 1000.0
+                          val durMin = route.optDouble("duration", 0.0) / 60.0
+                          val stepsJson = route.optJSONArray("legs")?.optJSONObject(0)?.optJSONArray("steps")
+                          val parsed = ArrayList<NavStep>()
+                          if (stepsJson != null) {
+                              for (i in 0 until stepsJson.length()) {
+                                  val s = stepsJson.optJSONObject(i) ?: continue
+                                  val man = s.optJSONObject("maneuver")
+                                  val type = man?.optString("type").orEmpty()
+                                  val mod = man?.optString("modifier").orEmpty()
+                                  val road = s.optString("name").ifBlank { "road" }
+                                  val dist = s.optDouble("distance", 0.0)
+                                  val locArr = man?.optJSONArray("location")
+                                  val lon = locArr?.optDouble(0, dest.second) ?: dest.second
+                                  val lat = locArr?.optDouble(1, dest.first) ?: dest.first
+                                  val txt = buildInstruction(type, mod, road, dist)
+                                  parsed.add(NavStep(txt, dist, lat, lon))
+                              }
+                          }
+                          navSteps = parsed
+                          currentStepIndex = 0
+                          lastSpokenStepIndex = -1
+                          navDestinationLat = dest.first
+                          navDestinationLon = dest.second
+                          navigationActive = true
+                          startContinuousUpdates()
+                          val summary = "Destination set: ${dest.third}. Total ${"%.1f".format(distKm)} km, lagbhag ${durMin.roundToInt()} minute. " +
+                              if (parsed.isNotEmpty()) "Pehla step: ${parsed[0].instruction}" else "Chalna shuru karo."
+                          mainHandler.post { onResult(summary) }
+                      } catch (e: Exception) {
+                          mainHandler.post { onResult("Navigation error: ${e.localizedMessage}") }
+                      }
+                  }
+              }
+
+              private fun buildInstruction(type: String, modifier: String, road: String, distMeters: Double): String {
+                  val dStr = if (distMeters >= 1000) "${"%.1f".format(distMeters / 1000.0)} km" else "${distMeters.roundToInt()} meter"
+                  return when {
+                      type == "arrive" -> "Manzil par pohanch jayein"
+                      modifier.contains("left") -> "$dStr baad left turn lein, $road par"
+                      modifier.contains("right") -> "$dStr baad right turn lein, $road par"
+                      type == "roundabout" -> "$dStr baad roundabout se niklein"
+                      type == "merge" -> "$dStr baad $road par merge karein"
+                      else -> "Aage badhein $road par, $dStr"
+                  }
+              }
+
+              @SuppressLint("MissingPermission")
+              private fun startContinuousUpdates() {
+                  removeUpdates()
+                  val provider = when {
+                      locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                      locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                      else -> null
+                  } ?: return
+                  val l = object : LocationListener {
+                      override fun onLocationChanged(location: Location) { handleLocationUpdate(location) }
+                      @Deprecated("Deprecated") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                      override fun onProviderEnabled(provider: String) {}
+                      override fun onProviderDisabled(provider: String) {}
+                  }
+                  listener = l
+                  try { locationManager.requestLocationUpdates(provider, 2500L, 4f, l, Looper.getMainLooper()) } catch (_: Exception) {}
+              }
+
+              private fun removeUpdates() {
+                  listener?.let { try { locationManager.removeUpdates(it) } catch (_: Exception) {} }
+                  listener = null
+              }
+
+              private fun handleLocationUpdate(loc: Location) {
+                  if (!navigationActive) return
+                  val steps = navSteps
+                  val dLat = navDestinationLat
+                  val dLon = navDestinationLon
+                  if (dLat != null && dLon != null) {
+                      val distArr = FloatArray(1)
+                      Location.distanceBetween(loc.latitude, loc.longitude, dLat, dLon, distArr)
+                      if (distArr[0] < 35f) {
+                          navigationActive = false
+                          removeUpdates()
+                          onGuidance?.invoke("Aap manzil par pohanch gaye hain.")
+                          return
+                      }
+                  }
+                  if (steps.isEmpty() || currentStepIndex >= steps.size) return
+                  val step = steps[currentStepIndex]
+                  val res = FloatArray(1)
+                  Location.distanceBetween(loc.latitude, loc.longitude, step.lat, step.lon, res)
+                  val dist = res[0]
+                  if (lastSpokenStepIndex != currentStepIndex && dist < 120f) {
+                      lastSpokenStepIndex = currentStepIndex
+                      onGuidance?.invoke("Ab: ${step.instruction}")
+                      if (dist < 25f && currentStepIndex < steps.size - 1) currentStepIndex++
+                  } else if (dist < 20f && currentStepIndex < steps.size - 1) {
+                      currentStepIndex++
+                      lastSpokenStepIndex = currentStepIndex
+                      onGuidance?.invoke("Agla step: ${steps[currentStepIndex].instruction}")
+                  }
+              }
+
+              private suspend fun reverseGeocode(lat: Double, lon: Double): String {
+                  try {
+                      val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&zoom=18&addressdetails=1"
+                      val req = Request.Builder().url(url).header("User-Agent", "MyraVoiceAssistant/3.2").build()
+                      val raw = HttpClient.client.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null }
+                      if (!raw.isNullOrBlank()) {
+                          val obj = JSONObject(raw)
+                          val addr = obj.optJSONObject("address")
+                          if (addr != null) {
+                              val parts = listOf(
+                                  addr.optString("road"),
+                                  addr.optString("neighbourhood").ifBlank { addr.optString("suburb") },
+                                  addr.optString("city").ifBlank { addr.optString("town") }.ifBlank { addr.optString("village") },
+                                  addr.optString("state"),
+                                  addr.optString("postcode"),
+                                  addr.optString("country")
+                              ).filter { it.isNotBlank() }.distinct()
+                              if (parts.isNotEmpty()) return parts.joinToString(", ")
+                          }
+                          val disp = obj.optString("display_name")
+                          if (disp.isNotBlank()) return disp
+                      }
+                  } catch (_: Exception) {}
                   return try {
-                      context.contentResolver.query(
-                          ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                          arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-                          "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-                          arrayOf("%$target%"), null
-                      )?.use { if (it.moveToFirst()) it.getString(0) else null }
+                      @Suppress("DEPRECATION")
+                      val list = Geocoder(context, Locale.getDefault()).getFromLocation(lat, lon, 1)
+                      val a: Address? = list?.firstOrNull()
+                      if (a != null) listOfNotNull(a.thoroughfare, a.subLocality ?: a.locality, a.adminArea, a.postalCode, a.countryName).distinct().joinToString(", ") else "Unknown location"
+                  } catch (_: Exception) { "Unknown location" }
+              }
+
+              private suspend fun forwardGeocode(query: String): Triple<Double, Double, String>? {
+                  return try {
+                      val encoded = URLEncoder.encode(query, "UTF-8")
+                      val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&q=$encoded&limit=1"
+                      val req = Request.Builder().url(url).header("User-Agent", "MyraVoiceAssistant/3.2").build()
+                      val raw = HttpClient.client.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null }
+                      if (raw.isNullOrBlank()) return null
+                      val arr = JSONObject("{\"a\":$raw}").optJSONArray("a") ?: return null
+                      val first = arr.optJSONObject(0) ?: return null
+                      val lat = first.optString("lat").toDoubleOrNull() ?: return null
+                      val lon = first.optString("lon").toDoubleOrNull() ?: return null
+                      val name = first.optString("display_name").ifBlank { query }
+                      Triple(lat, lon, name)
                   } catch (_: Exception) { null }
               }
           }
           EOF
 
-          # FIX 4: OverlayService.kt (complete, uses AccessibilityBridge.getScreenContext)
+          # --- Ensure OverlayService uses MyraVoiceEngine + Filament MyraGLView ---
           cat > "$DEST/service/OverlayService.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.service
 
-          import android.Manifest
           import android.annotation.SuppressLint
           import android.app.NotificationChannel
           import android.app.NotificationManager
@@ -716,7 +1371,6 @@ jobs:
           import android.app.Service
           import android.content.Context
           import android.content.Intent
-          import android.content.pm.PackageManager
           import android.content.pm.ServiceInfo
           import android.graphics.PixelFormat
           import android.os.Build
@@ -730,7 +1384,6 @@ jobs:
           import android.widget.Toast
           import androidx.core.app.NotificationCompat
           import androidx.core.app.ServiceCompat
-          import androidx.core.content.ContextCompat
           import com.mobeen786mughal.voiceassistant.MainActivity
           import com.mobeen786mughal.voiceassistant.VoiceAssistantApp
           import com.mobeen786mughal.voiceassistant.actions.ActionExecutor
@@ -740,8 +1393,7 @@ jobs:
           import com.mobeen786mughal.voiceassistant.data.ApiKeyStore
           import com.mobeen786mughal.voiceassistant.location.LocationEngine
           import com.mobeen786mughal.voiceassistant.render.MyraGLView
-          import com.mobeen786mughal.voiceassistant.speech.SpeechRecognizerManager
-          import com.mobeen786mughal.voiceassistant.speech.WakeWordManager
+          import com.mobeen786mughal.voiceassistant.speech.MyraVoiceEngine
           import com.mobeen786mughal.voiceassistant.tts.TtsManager
           import kotlinx.coroutines.CoroutineScope
           import kotlinx.coroutines.Dispatchers
@@ -761,12 +1413,10 @@ jobs:
               private lateinit var executor: ActionExecutor
               private lateinit var tts: TtsManager
               private lateinit var locationEngine: LocationEngine
-              private lateinit var wakeManager: WakeWordManager
 
               private val parser = CommandParser()
               private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-              private var speechManager: SpeechRecognizerManager? = null
               private var listening = false
               private var processing = false
               private var stealth = false
@@ -787,13 +1437,6 @@ jobs:
                           tts.speak(guidance, stealth = stealth)
                       }
                   }
-
-                  wakeManager = WakeWordManager(this, store.speechLocale) { cmd ->
-                      if (cmd.isBlank()) {
-                          tts.speak("Haan bolo", stealth = stealth)
-                          startOneShotListening()
-                      } else handleUtterance(cmd)
-                  }
                   createChannel()
               }
 
@@ -805,7 +1448,14 @@ jobs:
                       return START_NOT_STICKY
                   }
                   setupFloating3D()
-                  wakeManager.start()
+                  MyraVoiceEngine.enableWakeWord(this, store.speechLocale) { cmd ->
+                      if (cmd.isBlank()) {
+                          tts.speak("Haan bolo", stealth = stealth)
+                          startOneShotListening()
+                      } else {
+                          handleUtterance(cmd)
+                      }
+                  }
                   return START_NOT_STICKY
               }
 
@@ -832,24 +1482,22 @@ jobs:
               }
 
               private fun openOverlayPermissionSettings() {
-                  try {
-                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                  } catch (_: Exception) {}
+                  try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
               }
 
               @SuppressLint("ClickableViewAccessibility")
               private fun setupFloating3D() {
                   if (container != null) return
                   windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                  val sizePx = dp(136)
+                  val sizePx = dp(156)
                   val params = WindowManager.LayoutParams(
                       sizePx, sizePx + dp(22),
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-                  ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(16); y = dp(160) }
+                  ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(150) }
 
                   val root = FrameLayout(this)
-                  val gl = MyraGLView(this)
+                  val gl = MyraGLView(this).apply { onResumeView() }
                   root.addView(gl, FrameLayout.LayoutParams(sizePx, sizePx))
 
                   val badge = TextView(this).apply {
@@ -897,28 +1545,50 @@ jobs:
 
               private fun toggleListening() {
                   if (processing) return
-                  if (listening) { speechManager?.stopListening(); listening = false; updateVisual(false, false); wakeManager.resume(); return }
+                  if (listening) {
+                      listening = false
+                      updateVisual(false, false)
+                      MyraVoiceEngine.stopCommandListeningAndResumeWake(400L)
+                      return
+                  }
                   startOneShotListening()
               }
 
               private fun startOneShotListening() {
                   if (processing) return
-                  wakeManager.pause()
-                  speechManager?.destroy()
-                  speechManager = SpeechRecognizerManager(
-                      context = this, localeTag = store.speechLocale, onPartial = {},
-                      onResult = { text -> listening = false; updateVisual(false, true); handleUtterance(text) },
-                      onError = { err -> listening = false; updateVisual(false, false); wakeManager.resume(); if (!stealth) Toast.makeText(this, err, Toast.LENGTH_SHORT).show() }
+                  listening = true
+                  updateVisual(true, false)
+                  MyraVoiceEngine.listenForCommand(
+                      context = this,
+                      locale = store.speechLocale,
+                      onPartial = {},
+                      onResult = { text ->
+                          listening = false
+                          updateVisual(false, true)
+                          handleUtterance(text)
+                      },
+                      onError = { err ->
+                          listening = false
+                          updateVisual(false, false)
+                          if (!stealth) Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                          MyraVoiceEngine.stopCommandListeningAndResumeWake(600L)
+                      }
                   )
-                  listening = true; updateVisual(true, false); speechManager?.startListening()
               }
 
               private fun handleUtterance(text: String) {
                   processing = true
+                  updateVisual(false, true)
                   val clean = text.trim()
-                  if (clean.isEmpty()) { processing = false; updateVisual(false, false); wakeManager.resume(); return }
+                  if (clean.isEmpty()) {
+                      processing = false
+                      updateVisual(false, false)
+                      MyraVoiceEngine.stopCommandListeningAndResumeWake(500L)
+                      return
+                  }
                   if (clean.lowercase().contains("kahan") && (clean.lowercase().contains("hoon") || clean.lowercase().contains("pouncha") || clean.lowercase().contains("where am i"))) {
-                      locationEngine.getWhereAmI { reply -> finishWithReply(reply) }; return
+                      locationEngine.getWhereAmI { reply -> finishWithReply(reply) }
+                      return
                   }
                   val local = parser.parse(clean)
                   if (local != null) {
@@ -930,26 +1600,39 @@ jobs:
                       }
                       return
                   }
-                  if (!store.isProviderConfigured(store.selectedProvider)) { finishWithReply("API key set nahi hai. Settings mein key daalo."); return }
+                  if (!store.isProviderConfigured(store.selectedProvider)) {
+                      finishWithReply("API key set nahi hai. Settings mein key daalo.")
+                      return
+                  }
                   scope.launch {
                       val screenCtx = AccessibilityBridge.getScreenContext()
                       val prompt = "User command: $clean\nCurrent screen: $screenCtx\nReply strictly in JSON."
                       val result = router.complete(prompt)
-                      if (!result.success || result.text.isNullOrBlank()) { finishWithReply(result.error ?: "AI response nahi mila"); return@launch }
+                      if (!result.success || result.text.isNullOrBlank()) {
+                          finishWithReply(result.error ?: "AI response nahi mila")
+                          return@launch
+                      }
                       val parsed = parser.parseLlmJsonOrText(result.text)
                       finishWithReply(if (parsed != null) executor.execute(parsed) else result.text)
                   }
               }
 
               private fun finishWithReply(reply: String) {
-                  processing = false; listening = false; updateVisual(false, false); showSubtleBadge(reply)
+                  processing = false
+                  listening = false
+                  updateVisual(false, false)
+                  showSubtleBadge(reply)
                   if (store.autoSpeak) tts.speak(reply, stealth = stealth)
-                  scope.launch { kotlinx.coroutines.delay(1000); wakeManager.resume() }
+                  scope.launch {
+                      kotlinx.coroutines.delay(900)
+                      MyraVoiceEngine.stopCommandListeningAndResumeWake(500L)
+                  }
               }
 
               override fun onDestroy() {
-                  wakeManager.stop(); speechManager?.destroy(); locationEngine.stopNavigation()
-                  glView?.onPause()
+                  MyraVoiceEngine.disableWakeWord()
+                  locationEngine.stopNavigation()
+                  glView?.onPauseView()
                   container?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
                   container = null; glView = null; tts.shutdown(); scope.cancel()
                   ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -962,90 +1645,524 @@ jobs:
           }
           EOF
 
-          # Ensure MyraModelLoader.kt valid
-          cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.render
-          import android.content.Context
-          import kotlin.math.cos
-          import kotlin.math.sin
-          data class MyraMesh(val vertices: FloatArray, val normals: FloatArray, val indices: IntArray)
-          object MyraModelLoader {
-              fun loadFromAssets(context: Context): MyraMesh = generateSphereMesh()
-              fun generateSphereMesh(): MyraMesh {
-                  val stacks = 16; val slices = 24
-                  val v = ArrayList<Float>(); val n = ArrayList<Float>(); val i = ArrayList<Int>()
-                  for (st in 0..stacks) {
-                      val phi = Math.PI * st / stacks; val y = cos(phi).toFloat(); val r = sin(phi).toFloat()
-                      for (sl in 0..slices) {
-                          val th = 2.0 * Math.PI * sl / slices
-                          val x = (r * cos(th)).toFloat(); val z = (r * sin(th)).toFloat()
-                          v.add(x); v.add(y); v.add(z); n.add(x); n.add(y); n.add(z)
+          # --- Ensure AssistantViewModel uses MyraVoiceEngine cleanly (no duplicate recognizer) ---
+          cat > "$DEST/ui/AssistantViewModel.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.ui
+
+          import android.app.Application
+          import android.content.Intent
+          import android.provider.Settings
+          import androidx.lifecycle.AndroidViewModel
+          import androidx.lifecycle.viewModelScope
+          import com.mobeen786mughal.voiceassistant.VoiceAssistantApp
+          import com.mobeen786mughal.voiceassistant.actions.ActionExecutor
+          import com.mobeen786mughal.voiceassistant.brain.Command
+          import com.mobeen786mughal.voiceassistant.brain.CommandParser
+          import com.mobeen786mughal.voiceassistant.brain.LlmResult
+          import com.mobeen786mughal.voiceassistant.brain.ProviderRouter
+          import com.mobeen786mughal.voiceassistant.location.LocationEngine
+          import com.mobeen786mughal.voiceassistant.service.AccessibilityBridge
+          import com.mobeen786mughal.voiceassistant.service.OverlayService
+          import com.mobeen786mughal.voiceassistant.speech.MyraVoiceEngine
+          import com.mobeen786mughal.voiceassistant.tts.TtsManager
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.flow.MutableStateFlow
+          import kotlinx.coroutines.flow.StateFlow
+          import kotlinx.coroutines.flow.asStateFlow
+          import kotlinx.coroutines.flow.update
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+
+          data class ChatEntry(val id: Long = System.currentTimeMillis(), val fromUser: Boolean, val text: String)
+
+          data class AssistantUiState(
+              val isListening: Boolean = false,
+              val isProcessing: Boolean = false,
+              val isSpeaking: Boolean = false,
+              val wakeWordActive: Boolean = false,
+              val stealthMode: Boolean = false,
+              val statusText: String = "Bolo 'Myra' ya tap 3D model",
+              val partialText: String = "",
+              val history: List<ChatEntry> = emptyList(),
+              val selectedProvider: String = "gemini",
+              val providerConfigured: Boolean = false,
+              val accessibilityEnabled: Boolean = false,
+              val overlayEnabled: Boolean = false,
+              val errorMessage: String? = null
+          )
+
+          class AssistantViewModel(application: Application) : AndroidViewModel(application) {
+              private val app = application as VoiceAssistantApp
+              val store = app.apiKeyStore
+
+              private val router = ProviderRouter(store)
+              private val parser = CommandParser()
+              private val tts = TtsManager(application)
+              private val executor = ActionExecutor(application, tts)
+              private val locationEngine = LocationEngine(application)
+
+              private val _uiState = MutableStateFlow(
+                  AssistantUiState(
+                      selectedProvider = store.selectedProvider,
+                      providerConfigured = store.isProviderConfigured(store.selectedProvider)
+                  )
+              )
+              val uiState: StateFlow<AssistantUiState> = _uiState.asStateFlow()
+
+              init {
+                  refreshEnvironmentStatus()
+                  locationEngine.onGuidance = { guidance ->
+                      viewModelScope.launch(Dispatchers.Main) {
+                          addHistory(false, guidance)
+                          _uiState.update { it.copy(isSpeaking = true, statusText = guidance) }
+                          tts.speak(guidance, stealth = _uiState.value.stealthMode)
+                          delay(1500)
+                          _uiState.update { it.copy(isSpeaking = false) }
                       }
                   }
-                  for (st in 0 until stacks) for (sl in 0 until slices) {
-                      val a = st * (slices + 1) + sl; val b = a + slices + 1; val c = a + 1; val d = b + 1
-                      i.add(a); i.add(b); i.add(c); i.add(c); i.add(b); i.add(d)
+                  executor.onToggleStealth = { enabled ->
+                      tts.privateMode = enabled
+                      _uiState.update { it.copy(stealthMode = enabled) }
                   }
-                  return MyraMesh(v.toFloatArray(), n.toFloatArray(), i.toIntArray())
+              }
+
+              fun refreshEnvironmentStatus() {
+                  val ctx = getApplication<Application>()
+                  val overlayOn = Settings.canDrawOverlays(ctx)
+                  _uiState.update {
+                      it.copy(
+                          selectedProvider = store.selectedProvider,
+                          providerConfigured = store.isProviderConfigured(store.selectedProvider),
+                          overlayEnabled = overlayOn,
+                          accessibilityEnabled = AccessibilityBridge.isServiceEnabled(ctx)
+                      )
+                  }
+              }
+
+              fun toggleWakeWord() {
+                  val active = !_uiState.value.wakeWordActive
+                  _uiState.update { it.copy(wakeWordActive = active) }
+                  if (active) {
+                      MyraVoiceEngine.enableWakeWord(getApplication(), store.speechLocale) { cmd ->
+                          viewModelScope.launch(Dispatchers.Main) {
+                              if (cmd.isBlank()) {
+                                  _uiState.update { it.copy(statusText = "Haan bolo...") }
+                                  tts.speak("Haan bolo", stealth = _uiState.value.stealthMode)
+                                  startListening()
+                              } else {
+                                  handleUserUtterance(cmd)
+                              }
+                          }
+                      }
+                  } else {
+                      MyraVoiceEngine.disableWakeWord()
+                  }
+              }
+
+              fun startListening() {
+                  if (_uiState.value.isListening || _uiState.value.isProcessing) return
+                  _uiState.update { it.copy(isListening = true, statusText = "Listening...", errorMessage = null) }
+                  MyraVoiceEngine.listenForCommand(
+                      context = getApplication(),
+                      locale = store.speechLocale,
+                      onPartial = { p -> _uiState.update { it.copy(partialText = p) } },
+                      onResult = { text ->
+                          _uiState.update { it.copy(isListening = false, partialText = "") }
+                          handleUserUtterance(text)
+                      },
+                      onError = { err ->
+                          _uiState.update { it.copy(isListening = false, isProcessing = false, statusText = err) }
+                          MyraVoiceEngine.stopCommandListeningAndResumeWake(600L)
+                      }
+                  )
+              }
+
+              fun stopListening() {
+                  _uiState.update { it.copy(isListening = false, statusText = "Stopped") }
+                  MyraVoiceEngine.stopCommandListeningAndResumeWake(400L)
+              }
+
+              fun handleUserUtterance(text: String) {
+                  val clean = text.trim()
+                  if (clean.isEmpty()) return
+                  addHistory(true, clean)
+                  _uiState.update { it.copy(isProcessing = true, statusText = "Myra thinking...", errorMessage = null) }
+
+                  viewModelScope.launch {
+                      try {
+                          if (clean.lowercase().contains("kahan") && (clean.lowercase().contains("hoon") || clean.lowercase().contains("pouncha") || clean.lowercase().contains("where am i"))) {
+                              locationEngine.getWhereAmI { reply -> finishWithReply(reply) }
+                              return@launch
+                          }
+                          val local = parser.parse(clean)
+                          if (local != null) {
+                              when (local) {
+                                  Command.WhereAmI -> { locationEngine.getWhereAmI { reply -> finishWithReply(reply) }; return@launch }
+                                  is Command.Navigate -> { locationEngine.startNavigation(local.destination) { reply -> finishWithReply(reply) }; return@launch }
+                                  Command.StopNavigation -> { locationEngine.stopNavigation(); finishWithReply("Navigation band kar di"); return@launch }
+                                  else -> {
+                                      val reply = withContext(Dispatchers.IO) { executor.execute(local) }
+                                      finishWithReply(reply)
+                                      return@launch
+                                  }
+                              }
+                          }
+                          if (!store.isProviderConfigured(store.selectedProvider)) {
+                              finishWithReply("API key set nahi hai. Settings mein key daalo.")
+                              return@launch
+                          }
+                          var finalReply = ""
+                          var step = 0
+                          val maxSteps = 5
+                          while (step < maxSteps) {
+                              step++
+                              val screenCtx = withContext(Dispatchers.IO) { AccessibilityBridge.getScreenContext() }
+                              val agentPrompt = "User command: $clean\nStep: $step/$maxSteps\nScreen: $screenCtx\nReply strictly in JSON."
+                              val result: LlmResult = router.complete(agentPrompt)
+                              if (!result.success || result.text.isNullOrBlank()) {
+                                  finalReply = result.error ?: "AI response nahi mila"
+                                  break
+                              }
+                              val parsed = parser.parseLlmJsonOrText(result.text)
+                              if (parsed == null) { finalReply = result.text; break }
+                              if (parsed is Command.Chat) { finalReply = parsed.reply; break }
+                              val reply = withContext(Dispatchers.IO) { executor.execute(parsed) }
+                              finalReply = reply
+                              if (parsed is Command.Stop) break
+                              if (reply.startsWith("Tap kiya") || reply.startsWith("Type kar") || reply.startsWith("Scroll") || reply.startsWith("Swipe") || reply.startsWith("Action:")) {
+                                  delay(650); continue
+                              }
+                              break
+                          }
+                          finishWithReply(finalReply)
+                      } catch (e: Exception) {
+                          finishWithReply("Error: ${e.localizedMessage ?: "Unknown"}")
+                      }
+                  }
+              }
+
+              private fun finishWithReply(reply: String) {
+                  addHistory(false, reply)
+                  _uiState.update { it.copy(isProcessing = false, isSpeaking = true, statusText = reply) }
+                  if (store.autoSpeak) tts.speak(reply, stealth = _uiState.value.stealthMode)
+                  viewModelScope.launch {
+                      delay(1100)
+                      _uiState.update { it.copy(isSpeaking = false) }
+                      if (_uiState.value.wakeWordActive) {
+                          MyraVoiceEngine.stopCommandListeningAndResumeWake(450L)
+                      }
+                  }
+              }
+
+              private fun addHistory(fromUser: Boolean, text: String) {
+                  _uiState.update { state ->
+                      state.copy(history = (state.history + ChatEntry(fromUser = fromUser, text = text)).takeLast(60))
+                  }
+              }
+
+              fun saveProviderSettings(provider: String, apiKey: String, model: String, makeActive: Boolean) {
+                  store.setApiKey(provider, apiKey)
+                  store.setModel(provider, model)
+                  if (makeActive) store.selectedProvider = provider
+                  refreshEnvironmentStatus()
+              }
+
+              fun updateSpeechLocale(locale: String) { store.speechLocale = locale }
+              fun updateSystemPrompt(prompt: String) { store.systemPrompt = prompt }
+              fun toggleStealth() {
+                  val newVal = !_uiState.value.stealthMode
+                  executor.stealthMode = newVal
+                  tts.privateMode = newVal
+                  _uiState.update { it.copy(stealthMode = newVal) }
+                  tts.speak(if (newVal) "Private stealth mode on" else "Stealth mode off", stealth = newVal)
+              }
+
+              suspend fun testProvider(provider: String, apiKey: String, model: String): LlmResult =
+                  router.testConnection(provider, apiKey, model)
+
+              fun launchOverlayService() {
+                  val ctx = getApplication<Application>()
+                  ctx.startForegroundService(Intent(ctx, OverlayService::class.java))
+                  refreshEnvironmentStatus()
+              }
+
+              fun stopOverlayService() {
+                  val ctx = getApplication<Application>()
+                  ctx.stopService(Intent(ctx, OverlayService::class.java))
+                  refreshEnvironmentStatus()
+              }
+
+              override fun onCleared() {
+                  super.onCleared()
+                  MyraVoiceEngine.disableWakeWord()
+                  tts.shutdown()
+                  locationEngine.stopNavigation()
               }
           }
           EOF
 
-          if [ ! -f "$DEST/render/MyraGLView.kt" ]; then
-            cat > "$DEST/render/MyraGLView.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.render
-          import android.content.Context
-          import android.opengl.GLES30
-          import android.opengl.GLSurfaceView
-          import javax.microedition.khronos.egl.EGLConfig
-          import javax.microedition.khronos.opengles.GL10
-          class MyraGLView(context: Context) : GLSurfaceView(context) {
-              init {
-                  setEGLContextClientVersion(3)
-                  setEGLConfigChooser(8, 8, 8, 8, 16, 0)
-                  holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
-                  setZOrderOnTop(true)
-                  setRenderer(object : Renderer {
-                      override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { GLES30.glClearColor(0.1f, 0.05f, 0.25f, 1f) }
-                      override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { GLES30.glViewport(0, 0, width, height) }
-                      override fun onDrawFrame(gl: GL10?) { GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT) }
-                  })
+          # --- Dark Cosmic HomeScreen with 3D model ---
+          cat > "$DEST/ui/HomeScreen.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.ui
+
+          import android.content.Intent
+          import android.provider.Settings
+          import androidx.compose.animation.AnimatedVisibility
+          import androidx.compose.foundation.BorderStroke
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import com.mobeen786mughal.voiceassistant.brain.ProviderCatalog
+
+          @Composable
+          fun HomeScreen(
+              state: AssistantUiState,
+              onMicClick: () -> Unit,
+              onStopClick: () -> Unit,
+              onOpenSettings: () -> Unit,
+              onRefreshStatus: () -> Unit,
+              onToggleOverlay: () -> Unit,
+              onToggleWakeWord: () -> Unit = {},
+              onToggleStealth: () -> Unit = {}
+          ) {
+              val context = LocalContext.current
+              val bgBrush = Brush.verticalGradient(
+                  colors = listOf(Color(0xFF070610), Color(0xFF120B2E), Color(0xFF070610))
+              )
+
+              Column(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(bgBrush)
+                      .padding(12.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally
+              ) {
+                  // Header Card
+                  Surface(
+                      shape = RoundedCornerShape(18.dp),
+                      color = Color(0xFF15112B),
+                      border = BorderStroke(1.dp, Color(0xFF4C1D95)),
+                      modifier = Modifier.fillMaxWidth()
+                  ) {
+                      Row(
+                          Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color(0xFF8B5CF6))
+                          Spacer(Modifier.width(8.dp))
+                          Column(Modifier.weight(1f)) {
+                              Text(
+                                  text = "MYRA • ${ProviderCatalog.displayName(state.selectedProvider)}",
+                                  fontWeight = FontWeight.Bold,
+                                  style = MaterialTheme.typography.labelLarge,
+                                  color = Color(0xFFF5F3FF)
+                              )
+                              Text(
+                                  text = state.statusText,
+                                  style = MaterialTheme.typography.bodySmall,
+                                  color = Color(0xFFC4B5FD),
+                                  maxLines = 1
+                              )
+                          }
+                          AssistChip(
+                              onClick = onOpenSettings,
+                              label = { Text(if (state.providerConfigured) "AI Ready" else "Set Key") },
+                              colors = AssistChipDefaults.assistChipColors(
+                                  containerColor = Color(0xFF1E1938),
+                                  labelColor = Color(0xFFE0F2FE)
+                              )
+                          )
+                      }
+                  }
+
+                  Spacer(Modifier.height(8.dp))
+
+                  // Row 1 toggles
+                  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      FilledTonalButton(
+                          onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                          modifier = Modifier.weight(1f),
+                          colors = ButtonDefaults.filledTonalButtonColors(
+                              containerColor = Color(0xFF1E1938),
+                              contentColor = Color(0xFFEDE9FE)
+                          )
+                      ) {
+                          Icon(Icons.Default.Accessibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(4.dp))
+                          Text(if (state.accessibilityEnabled) "Full Control ON" else "Full Control", maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize)
+                      }
+                      FilledTonalButton(
+                          onClick = onToggleOverlay,
+                          modifier = Modifier.weight(1f),
+                          colors = ButtonDefaults.filledTonalButtonColors(
+                              containerColor = if (state.overlayEnabled) Color(0xFF4C1D95) else Color(0xFF1E1938),
+                              contentColor = Color(0xFFEDE9FE)
+                          )
+                      ) {
+                          Icon(Icons.Default.FlipToFront, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(4.dp))
+                          Text(if (state.overlayEnabled) "3D Floating ON" else "Float 3D Model", maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize)
+                      }
+                  }
+
+                  Spacer(Modifier.height(6.dp))
+
+                  // Row 2 toggles
+                  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      FilledTonalButton(
+                          onClick = onToggleWakeWord,
+                          modifier = Modifier.weight(1f),
+                          colors = ButtonDefaults.filledTonalButtonColors(
+                              containerColor = if (state.wakeWordActive) Color(0xFF6D28D9) else Color(0xFF1E1938),
+                              contentColor = Color(0xFFEDE9FE)
+                          )
+                      ) {
+                          Icon(Icons.Default.Hearing, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(4.dp))
+                          Text(if (state.wakeWordActive) "Wake 'Myra' ON" else "Wake Word 'Myra'", maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize)
+                      }
+                      FilledTonalButton(
+                          onClick = onToggleStealth,
+                          modifier = Modifier.weight(1f),
+                          colors = ButtonDefaults.filledTonalButtonColors(
+                              containerColor = if (state.stealthMode) Color(0xFF0C4A6E) else Color(0xFF1E1938),
+                              contentColor = Color(0xFFE0F2FE)
+                          )
+                      ) {
+                          Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(4.dp))
+                          Text(if (state.stealthMode) "Stealth ON" else "Stealth Location", maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize)
+                      }
+                  }
+
+                  // 3D Model Centerpiece
+                  Box(
+                      modifier = Modifier.fillMaxWidth().weight(1f),
+                      contentAlignment = Alignment.Center
+                  ) {
+                      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                          MyraOrb3D(
+                              isListening = state.isListening,
+                              isProcessing = state.isProcessing,
+                              isSpeaking = state.isSpeaking,
+                              size = 280.dp
+                          )
+
+                          Spacer(Modifier.height(4.dp))
+
+                          Text(
+                              text = when {
+                                  state.isListening -> "Listening... bolo"
+                                  state.isProcessing -> "Executing..."
+                                  state.wakeWordActive -> "Say 'Myra' + command (or tap model)"
+                                  else -> "Tap Myra 3D model & speak"
+                              },
+                              style = MaterialTheme.typography.labelMedium,
+                              color = Color(0xFF38BDF8)
+                          )
+
+                          AnimatedVisibility(visible = state.partialText.isNotBlank()) {
+                              Text(
+                                  text = "“${state.partialText}”",
+                                  style = MaterialTheme.typography.bodySmall,
+                                  color = Color(0xFFC084FC)
+                              )
+                          }
+
+                          Spacer(Modifier.height(8.dp))
+
+                          Button(
+                              onClick = { if (state.isListening) onStopClick() else onMicClick() },
+                              shape = RoundedCornerShape(24.dp),
+                              colors = ButtonDefaults.buttonColors(
+                                  containerColor = if (state.isListening) MaterialTheme.colorScheme.error else Color(0xFF7C3AED)
+                              )
+                          ) {
+                              Icon(if (state.isListening) Icons.Default.Stop else Icons.Default.Mic, contentDescription = null)
+                              Spacer(Modifier.width(8.dp))
+                              Text(if (state.isListening) "STOP" else "SPEAK TO MYRA", fontWeight = FontWeight.Bold, color = Color.White)
+                          }
+                      }
+                  }
+
+                  // History Panel
+                  Surface(
+                      modifier = Modifier.fillMaxWidth().height(130.dp),
+                      shape = RoundedCornerShape(16.dp),
+                      color = Color(0xFF120F24),
+                      border = BorderStroke(1.dp, Color(0xFF2D2254))
+                  ) {
+                      if (state.history.isEmpty()) {
+                          Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                              Text(
+                                  "Try: “Myra main kahan hoon” • “Myra mujhe Lahore jana hai” • “Myra open WhatsApp” • “Myra stealth mode on”",
+                                  style = MaterialTheme.typography.bodySmall,
+                                  color = Color(0xFFA78BFA),
+                                  modifier = Modifier.padding(14.dp)
+                              )
+                          }
+                      } else {
+                          LazyColumn(
+                              modifier = Modifier.fillMaxSize().padding(8.dp),
+                              verticalArrangement = Arrangement.spacedBy(5.dp)
+                          ) {
+                              items(state.history) { entry ->
+                                  Row(
+                                      modifier = Modifier.fillMaxWidth(),
+                                      horizontalArrangement = if (entry.fromUser) Arrangement.End else Arrangement.Start
+                                  ) {
+                                      Surface(
+                                          color = if (entry.fromUser) Color(0xFF4C1D95) else Color(0xFF1E1938),
+                                          shape = RoundedCornerShape(10.dp)
+                                      ) {
+                                          Text(
+                                              text = entry.text,
+                                              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                              style = MaterialTheme.typography.bodySmall,
+                                              color = if (entry.fromUser) Color(0xFFEDE9FE) else Color(0xFFC4B5FD)
+                                          )
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
               }
-              fun setVisualState(listening: Boolean, processing: Boolean, speaking: Boolean) {}
           }
           EOF
-          fi
 
-          if [ ! -f "$DEST/location/LocationEngine.kt" ]; then
-            cat > "$DEST/location/LocationEngine.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.location
-          import android.content.Context
-          class LocationEngine(private val context: Context) {
-              var onGuidance: ((String) -> Unit)? = null
-              fun getWhereAmI(onResult: (String) -> Unit) { onResult("Location check ho rahi hai") }
-              fun startNavigation(destinationQuery: String, onResult: (String) -> Unit) { onResult("Navigation: $destinationQuery") }
-              fun stopNavigation() {}
-          }
-          EOF
+          # --- Copy uploaded GLB model anywhere in repo to assets/myra.glb ---
+          ASSETS="app/src/main/assets"
+          mkdir -p "$ASSETS"
+          GLB_SRC=$(find . -type f -iname "*.glb" ! -path "./app/src/main/assets/myra.glb" | head -n 1 || true)
+          if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
+            cp "$GLB_SRC" "$ASSETS/myra.glb"
+            echo "✅ Found GLB model: $GLB_SRC"
           fi
+          ls -lh "$ASSETS/myra.glb" || echo "⚠️ WARNING: myra.glb not found in repo!"
 
-          if [ ! -f "$DEST/speech/WakeWordManager.kt" ]; then
-            cat > "$DEST/speech/WakeWordManager.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.speech
-          import android.content.Context
-          class WakeWordManager(private val context: Context, private val localeTag: String = "en-IN", private val onWakeWord: (String) -> Unit) {
-              fun start() {}
-              fun stop() {}
-              fun pause() {}
-              fun resume() {}
-          }
-          EOF
-          fi
-
-          # Icon handling
+          # --- Copy uploaded Icon (Myra_app_icon.webp) ---
           DRAWABLE="app/src/main/res/drawable"
-          mkdir -p "$DRAWABLE"
-          if [ ! -f "$DRAWABLE/myra_icon.png" ] && [ ! -f "$DRAWABLE/myra_icon.webp" ] && [ ! -f "$DRAWABLE/myra_icon.xml" ]; then
+          rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
+          ICON_SRC=$(find . -type f \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
+          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
+            cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
+            echo "✅ Found icon: $ICON_SRC"
+          else
             cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
@@ -1056,18 +2173,13 @@ jobs:
           EOF
           fi
 
-          ASSETS="app/src/main/assets"
-          mkdir -p "$ASSETS"
-          GLB_SRC=$(find . -maxdepth 5 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
-          if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then cp "$GLB_SRC" "$ASSETS/myra.glb"; fi
-
           rm -f MIT License
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "fix: overwrite AccessibilityBridge, ActionExecutor, OverlayService [skip ci]"
+            git commit -m "feat: Filament real GLB renderer, single voice engine, dark cosmic UI [skip ci]"
             git push || true
           fi
 
