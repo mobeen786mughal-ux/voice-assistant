@@ -40,26 +40,15 @@ class ApiKeyStore(context: Context) {
         get() = prefs.getString(KEY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
         set(value) = prefs.edit().putString(KEY_SYSTEM_PROMPT, value).apply()
 
-    fun getApiKey(provider: String): String =
-        prefs.getString("key_$provider", "") ?: ""
-
-    fun setApiKey(provider: String, key: String) {
-        prefs.edit().putString("key_$provider", key.trim()).apply()
-    }
-
+    fun getApiKey(provider: String): String = prefs.getString("key_$provider", "") ?: ""
+    fun setApiKey(provider: String, key: String) { prefs.edit().putString("key_$provider", key.trim()).apply() }
     fun getModel(provider: String): String {
         val saved = prefs.getString("model_$provider", null)
         if (!saved.isNullOrBlank()) return saved
         return defaultModelFor(provider)
     }
-
-    fun setModel(provider: String, model: String) {
-        prefs.edit().putString("model_$provider", model.trim()).apply()
-    }
-
-    fun isProviderConfigured(provider: String): Boolean =
-        getApiKey(provider).isNotBlank() && getModel(provider).isNotBlank()
-
+    fun setModel(provider: String, model: String) { prefs.edit().putString("model_$provider", model.trim()).apply() }
+    fun isProviderConfigured(provider: String): Boolean = getApiKey(provider).isNotBlank() && getModel(provider).isNotBlank()
     fun defaultModelFor(provider: String): String = when (provider) {
         PROVIDER_GEMINI -> "gemini-2.5-flash"
         PROVIDER_GROQ -> "llama-3.3-70b-versatile"
