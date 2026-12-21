@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix structure, GLB model and icon
+      - name: Auto-fix project structure, model and icon
         run: |
           set -e
 
@@ -106,25 +106,35 @@ jobs:
 
           DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
           mkdir -p "$DEST"
+
           for d in actions brain data service speech tts ui render location; do
-            if [ -d "$d" ]; then mkdir -p "$DEST/$d"; cp -r "$d"/. "$DEST/$d"/; rm -rf "$d"; fi
-            if [ -d "app/$d" ]; then mkdir -p "$DEST/$d"; cp -r "app/$d"/. "$DEST/$d"/; rm -rf "app/$d"; fi
-          done
-          for f in MainActivity.kt VoiceAssistantApp.kt; do
-            if [ -f "$f" ]; then cp "$f" "$DEST/$f"; rm -f "$f"; fi
-            if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
+            if [ -d "$d" ]; then
+              mkdir -p "$DEST/$d"
+              cp -rn "$d"/. "$DEST/$d"/ 2>/dev/null || true
+              rm -rf "$d"
+            fi
+            if [ -d "app/$d" ]; then
+              mkdir -p "$DEST/$d"
+              cp -rn "app/$d"/. "$DEST/$d"/ 2>/dev/null || true
+              rm -rf "app/$d"
+            fi
           done
 
-          # --- ICON: Myra_app_icon.webp ---
+          for f in MainActivity.kt VoiceAssistantApp.kt; do
+            if [ -f "$f" ]; then cp -n "$f" "$DEST/$f" || true; rm -f "$f"; fi
+            if [ -f "app/$f" ]; then cp -n "app/$f" "$DEST/$f" || true; rm -f "app/$f"; fi
+          done
+
+          # Icon handling (Myra_app_icon.webp)
           DRAWABLE="app/src/main/res/drawable"
           mkdir -p "$DRAWABLE"
-          ICON_SRC=$(find . -maxdepth 4 -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" | head -n 1 || true)
+          ICON_SRC=$(find . -maxdepth 5 \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
             rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png"
             cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
-            echo "Using uploaded icon: $ICON_SRC"
           else
             if [ ! -f "$DRAWABLE/myra_icon.webp" ] && [ ! -f "$DRAWABLE/myra_icon.png" ]; then
+              rm -f "$DRAWABLE/myra_icon.xml"
               cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp"
@@ -140,23 +150,24 @@ jobs:
             fi
           fi
 
-          # --- 3D MODEL: uruha_rushia_-_hololive_vtuber.glb ---
+          # 3D Model handling (uruha_rushia_-_hololive_vtuber.glb)
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
-          GLB_SRC=$(find . -maxdepth 4 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
+          GLB_SRC=$(find . -maxdepth 5 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
           if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
             cp "$GLB_SRC" "$ASSETS/myra.glb"
-            echo "Using uploaded 3D model: $GLB_SRC"
           fi
 
-          # Clean duplicate root license files
           rm -f MIT License
+
+          echo "=== KOTLIN FILES ==="
+          find "$DEST" -type f | sort || true
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore: auto-configure Myra 3D model, icon and structure [skip ci]"
+            git commit -m "chore: auto-fix Myra structure [skip ci]"
             git push || true
           fi
 
@@ -185,12 +196,17 @@ jobs:
       - name: Build Debug APK
         shell: bash
         run: |
-          set -o pipefail
-          gradle assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
-
-      - name: Show build log on failure
-        if: failure()
-        run: tail -n 250 build.log || true
+          set +e
+          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
+          CODE=$?
+          echo "=========================================="
+          echo "GRADLE EXIT CODE: $CODE"
+          echo "=========================================="
+          echo "========== EXACT COMPILER / GRADLE ERRORS =========="
+          grep -n -E "^e: |^w: .*error|FAILURE:|What went wrong:|> Task .* FAILED|Caused by:|error:|Unresolved reference|Type mismatch" build.log | head -n 120 || true
+          echo "========== LAST 40 LINES =========="
+          tail -n 40 build.log || true
+          exit $CODE
 
       - name: Upload build log on failure
         if: failure()
