@@ -12,8 +12,8 @@ android {
         applicationId = "com.mobeen786mughal.voiceassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "3.2.0-Myra"
+        versionCode = 6
+        versionName = "3.3.0-Myra"
     }
 
     buildTypes {
@@ -56,9 +56,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Google Filament 3D Engine for real GLB model rendering
-    implementation("com.google.android.filament:filament-android:1.51.5")
-    implementation("com.google.android.filament:gltfio-android:1.51.5")
+    implementation("com.google.android.filament:filament-android:1.51.6")
+    implementation("com.google.android.filament:gltfio-android:1.51.6")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

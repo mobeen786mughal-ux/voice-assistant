@@ -1,7 +1,6 @@
 package com.mobeen786mughal.voiceassistant.render
 
 import android.content.Context
-import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.opengl.Matrix
 import android.os.Handler
@@ -10,11 +9,9 @@ import android.view.Choreographer
 import android.view.TextureView
 import android.widget.FrameLayout
 import com.google.android.filament.Camera
-import com.google.android.filament.ClearOptions
 import com.google.android.filament.Engine
 import com.google.android.filament.Filament
 import com.google.android.filament.IndirectLight
-import com.google.android.filament.LightManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
@@ -127,9 +124,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
     }
 
     private fun initEngine(surface: SurfaceTexture) {
-        try {
-            Filament.init()
-        } catch (_: Throwable) {}
+        try { Filament.init() } catch (_: Throwable) {}
 
         val eng = Engine.create()
         engine = eng
@@ -145,52 +140,31 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         v.scene = sc
         v.isPostProcessingEnabled = false
 
-        val co = ClearOptions()
+        val co = Renderer.ClearOptions()
         co.clear = true
-        co.clearColor[0] = 0f
-        co.clearColor[1] = 0f
-        co.clearColor[2] = 0f
-        co.clearColor[3] = 0f
-        rend.clearOptions = co
+        co.clearColor = floatArrayOf(0f, 0f, 0f, 0f)
+        rend.setClearOptions(co)
 
-        val entityManager = eng.createEntityManager()
+        val entityManager = eng.entityManager
         val camEntity = entityManager.create()
         val cam = eng.createCamera(camEntity)
         camera = cam
         v.camera = cam
 
-        // Indirect ambient light so PBR textures look bright
+        // Ambient PBR light so uploaded VTuber GLB textures are bright and clear
         try {
-            val sh = floatArrayOf(0.65f, 0.58f, 0.95f)
+            val sh = floatArrayOf(0.65f, 0.55f, 0.95f)
             val ibl = IndirectLight.Builder()
                 .irradiance(1, sh)
-                .intensity(32000f)
+                .intensity(55000f)
                 .build(eng)
             indirectLight = ibl
             sc.indirectLight = ibl
         } catch (_: Throwable) {}
 
-        // Key light
-        try {
-            val lm = eng.createLightManager()
-            val keyEnt = entityManager.create()
-            val keyLight = lm.createLight(keyEnt)
-            keyLight.setColor(1f, 0.96f, 1f)
-            keyLight.setIntensity(110000f)
-            keyLight.setDirection(-0.35f, -0.75f, -0.55f)
-            sc.addEntity(keyEnt)
-
-            val rimEnt = entityManager.create()
-            val rimLight = lm.createLight(rimEnt)
-            rimLight.setColor(0.65f, 0.45f, 1f)
-            rimLight.setIntensity(70000f)
-            rimLight.setDirection(0.6f, 0.2f, 0.8f)
-            sc.addEntity(rimEnt)
-        } catch (_: Throwable) {}
-
         val swap = eng.createSwapChain(surface)
         swapChain = swap
-        rend.swapChain = swap
+        rend.setSwapChain(swap)
 
         updateCameraProjection()
         attached = true
@@ -198,7 +172,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         val provider = UbershaderProvider(eng)
         val al = AssetLoader(eng, provider, entityManager)
         assetLoader = al
-        resourceLoader = ResourceLoader(context.assets, eng)
+        resourceLoader = ResourceLoader(eng)
 
         if (!frameCallbackActive) {
             frameCallbackActive = true
@@ -213,7 +187,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         val cam = camera ?: return
         val aspect = surfaceW.toFloat() / surfaceH.toFloat()
         cam.setProjection(34.0, aspect.toDouble(), 0.1, 100.0, Camera.Fov.VERTICAL)
-        cam.lookAt(0.0, 0.15, 4.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+        cam.lookAt(0.0, 0.12, 4.2, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
     }
 
     private fun loadGlbModel(eng: Engine, al: AssetLoader) {
@@ -233,15 +207,13 @@ class MyraGLView(context: Context) : FrameLayout(context) {
                 mainHandler.post {
                     if (destroyed) return@post
                     try {
-                        val loaded = al.createAsset(direct)
-                        val rl = resourceLoader
-                        if (rl != null) {
-                            rl.loadResources(loaded)
-                        }
+                        val loaded: FilamentAsset = al.createAsset(direct) ?: return@post
+                        resourceLoader?.loadResources(loaded)
+
                         val bb = loaded.boundingBox
-                        val cx = (bb.center[0])
-                        val cy = (bb.center[1])
-                        val cz = (bb.center[2])
+                        val cx = bb.center[0]
+                        val cy = bb.center[1]
+                        val cz = bb.center[2]
                         val hx = bb.halfExtent[0]
                         val hy = bb.halfExtent[1]
                         val hz = bb.halfExtent[2]
@@ -268,9 +240,8 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         val rend = renderer ?: return
         val swap = swapChain ?: return
         val v = view ?: return
-        val sc = scene ?: return
 
-        val currentAsset = asset
+        val currentAsset: FilamentAsset? = asset
         if (modelLoaded && currentAsset != null) {
             val pulse = when {
                 listening -> 1.06f + 0.04f * sin(animTime * 6f)
@@ -306,7 +277,13 @@ class MyraGLView(context: Context) : FrameLayout(context) {
             Matrix.multiplyMM(modelM, 0, rotM, 0, tmpM, 0)
 
             try {
-                engTransform(engine)?.setTransform(currentAsset.root, modelM)
+                val tm = engine?.transformManager
+                if (tm != null) {
+                    val inst = tm.getInstance(currentAsset.root)
+                    if (inst != 0) {
+                        tm.setTransform(inst, modelM)
+                    }
+                }
             } catch (_: Throwable) {}
         }
 
@@ -317,8 +294,6 @@ class MyraGLView(context: Context) : FrameLayout(context) {
             }
         } catch (_: Throwable) {}
     }
-
-    private fun engTransform(eng: Engine?) = eng?.transformManager
 
     private fun releaseEngine() {
         attached = false
