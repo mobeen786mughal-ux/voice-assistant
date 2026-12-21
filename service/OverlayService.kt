@@ -17,7 +17,6 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import android.widget.Toast
@@ -77,7 +76,7 @@ class OverlayService : Service() {
         }
 
         setupOverlay()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun createChannel() {
@@ -123,7 +122,11 @@ class OverlayService : Service() {
             0
         }
 
-        ServiceCompat.startForeground(this, NOTIF_ID, notification, type)
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, type)
+        } catch (e: Exception) {
+            stopSelf()
+        }
     }
 
     private fun openOverlayPermissionSettings() {
