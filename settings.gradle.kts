@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "VoiceAssistant"
+rootProject.name = "Myra"
 include(":app")
