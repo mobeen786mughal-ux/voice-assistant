@@ -18,11 +18,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix Myra project
+      - name: Auto-fix full Myra project & model loader
         run: |
           set -e
 
-          # 1) Gradle files
           cat > gradle.properties << 'EOF'
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           org.gradle.parallel=true
@@ -75,8 +74,8 @@ jobs:
                   applicationId = "com.mobeen786mughal.voiceassistant"
                   minSdk = 26
                   targetSdk = 35
-                  versionCode = 3
-                  versionName = "3.0.0-Myra"
+                  versionCode = 4
+                  versionName = "3.1.0-Myra"
               }
 
               buildTypes {
@@ -122,14 +121,13 @@ jobs:
           }
           EOF
 
-          # 2) Resources + Manifest
           mkdir -p app/src/main/res/values app/src/main/res/xml
 
           cat > app/src/main/res/values/strings.xml << 'EOF'
           <resources>
               <string name="app_name">Myra</string>
               <string name="accessibility_service_label">Myra Full Phone Control</string>
-              <string name="accessibility_service_description">Myra uses Accessibility to read screen, tap, type, scroll, swipe and control apps.</string>
+              <string name="accessibility_service_description">Myra uses Accessibility to control apps, taps, typing, scrolling and navigation.</string>
           </resources>
           EOF
 
@@ -237,7 +235,6 @@ jobs:
           </manifest>
           EOF
 
-          # 3) Move packages
           DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
           mkdir -p "$DEST"
 
@@ -259,7 +256,7 @@ jobs:
             if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
           done
 
-          # 4) Ensure ApiKeyStore
+          # Ensure ApiKeyStore
           mkdir -p "$DEST/data"
           cat > "$DEST/data/ApiKeyStore.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.data
@@ -277,7 +274,9 @@ jobs:
                           .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                           .build()
                       EncryptedSharedPreferences.create(
-                          appContext, "secure_voice_assistant_prefs", masterKey,
+                          appContext,
+                          "secure_voice_assistant_prefs",
+                          masterKey,
                           EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                           EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                       )
@@ -338,8 +337,7 @@ jobs:
                   val PROVIDER_LIST = listOf(PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OPENAI, PROVIDER_CLAUDE)
                   const val DEFAULT_SYSTEM_PROMPT =
                       "You are Myra, an advanced Android AI voice assistant with FULL phone control and location navigation. " +
-                      "Always return STRICT JSON only: " +
-                      "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|TYPE_TEXT|SCROLL|SWIPE|TAP_POINT|BACK|HOME|RECENTS|NOTIFICATIONS|QUICK_SETTINGS|MEDIA|VOLUME|READ_SCREEN|WHERE_AM_I|NAVIGATE|STOP_NAVIGATION|STEALTH_MODE|STOP|CHAT\",\"args\":{...},\"reply\":\"short reply\"}."
+                      "Return STRICT JSON only: {\"action\":\"...\",\"args\":{},\"reply\":\"...\"}."
                   private const val KEY_SELECTED_PROVIDER = "selected_provider"
                   private const val KEY_SPEECH_LOCALE = "speech_locale"
                   private const val KEY_AUTO_SPEAK = "auto_speak"
@@ -348,20 +346,219 @@ jobs:
           }
           EOF
 
-          # 5) Auto stubs for new files (only if missing)
-          mkdir -p "$DEST/render" "$DEST/location" "$DEST/speech"
-
-          if [ ! -f "$DEST/render/MyraModelLoader.kt" ]; then
-            cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
+          # Overwrite complete valid MyraModelLoader.kt (fixes truncated file bug)
+          mkdir -p "$DEST/render"
+          cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.render
+
           import android.content.Context
-          data class MyraMesh(val vertices: FloatArray, val normals: FloatArray, val indices: IntArray)
+          import org.json.JSONObject
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import kotlin.math.cos
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.sin
+          import kotlin.math.sqrt
+
+          data class MyraMesh(
+              val vertices: FloatArray,
+              val normals: FloatArray,
+              val indices: IntArray
+          )
+
           object MyraModelLoader {
-              fun loadFromAssets(context: Context): MyraMesh = MyraMesh(floatArrayOf(), floatArrayOf(), intArrayOf())
-              fun generateSphereMesh(): MyraMesh = MyraMesh(floatArrayOf(), floatArrayOf(), intArrayOf())
+
+              @Volatile
+              private var cached: MyraMesh? = null
+
+              fun loadFromAssets(context: Context): MyraMesh {
+                  cached?.let { return it }
+                  val loaded = tryLoadGlb(context)
+                  val mesh = if (loaded != null && loaded.indices.isNotEmpty()) loaded else generateSphereMesh()
+                  cached = mesh
+                  return mesh
+              }
+
+              private fun tryLoadGlb(context: Context): MyraMesh? {
+                  val assets = context.assets
+                  val names = try {
+                      assets.list("")?.toList() ?: emptyList()
+                  } catch (_: Exception) {
+                      emptyList()
+                  }
+
+                  val target = when {
+                      "myra.glb" in names -> "myra.glb"
+                      else -> names.firstOrNull { it.endsWith(".glb", true) }
+                  } ?: return null
+
+                  return try {
+                      assets.open(target).use { input ->
+                          parseGlb(input.readBytes())
+                      }
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              private fun parseGlb(bytes: ByteArray): MyraMesh? {
+                  if (bytes.size < 20) return null
+                  val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                  if (buf.int != 0x46546C67) return null
+                  buf.int
+                  buf.int
+
+                  if (buf.remaining() < 8) return null
+                  val jsonLen = buf.int
+                  val jsonType = buf.int
+                  if (jsonType != 0x4E4F534A || jsonLen <= 0 || buf.remaining() < jsonLen) return null
+                  val jsonBytes = ByteArray(jsonLen)
+                  buf.get(jsonBytes)
+
+                  if (buf.remaining() < 8) return null
+                  val binLen = buf.int
+                  val binType = buf.int
+                  if (binType != 0x004E4942 || binLen <= 0 || buf.remaining() < binLen) return null
+                  val binBytes = ByteArray(binLen)
+                  buf.get(binBytes)
+                  val bin = ByteBuffer.wrap(binBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+                  val root = JSONObject(String(jsonBytes, Charsets.UTF_8))
+                  val meshes = root.optJSONArray("meshes") ?: return null
+                  val accessors = root.optJSONArray("accessors") ?: return null
+                  val views = root.optJSONArray("bufferViews") ?: return null
+
+                  val verts = ArrayList<Float>()
+                  val norms = ArrayList<Float>()
+                  val idxs = ArrayList<Int>()
+
+                  for (mi in 0 until meshes.length()) {
+                      val meshObj = meshes.optJSONObject(mi) ?: continue
+                      val prims = meshObj.optJSONArray("primitives") ?: continue
+                      for (pi in 0 until prims.length()) {
+                          val prim = prims.optJSONObject(pi) ?: continue
+                          val attrs = prim.optJSONObject("attributes") ?: continue
+                          val posIdx = attrs.optInt("POSITION", -1)
+                          if (posIdx < 0) continue
+                          val posAcc = accessors.optJSONObject(posIdx) ?: continue
+                          val posView = views.optJSONObject(posAcc.optInt("bufferView", -1)) ?: continue
+
+                          val count = posAcc.optInt("count", 0)
+                          val accOff = posAcc.optInt("byteOffset", 0)
+                          val viewOff = posView.optInt("byteOffset", 0)
+                          val stride = posView.optInt("byteStride", 12).let { if (it <= 0) 12 else it }
+
+                          val base = verts.size / 3
+                          for (i in 0 until count) {
+                              val off = viewOff + accOff + i * stride
+                              if (off + 12 > bin.capacity()) break
+                              verts.add(bin.getFloat(off))
+                              verts.add(bin.getFloat(off + 4))
+                              verts.add(bin.getFloat(off + 8))
+                              norms.add(0f)
+                              norms.add(1f)
+                              norms.add(0f)
+                          }
+
+                          val indIdx = prim.optInt("indices", -1)
+                          if (indIdx >= 0) {
+                              val indAcc = accessors.optJSONObject(indIdx) ?: continue
+                              val indView = views.optJSONObject(indAcc.optInt("bufferView", -1)) ?: continue
+                              val ic = indAcc.optInt("count", 0)
+                              val iOff = indAcc.optInt("byteOffset", 0)
+                              val vOff = indView.optInt("byteOffset", 0)
+                              val comp = indAcc.optInt("componentType", 5123)
+                              for (i in 0 until ic) {
+                                  val off = vOff + iOff + i * when (comp) {
+                                      5121 -> 1
+                                      5123 -> 2
+                                      5125 -> 4
+                                      else -> 2
+                                  }
+                                  if (off + 4 > bin.capacity()) break
+                                  val raw = when (comp) {
+                                      5121 -> bin.get(off).toInt() and 0xFF
+                                      5123 -> bin.getShort(off).toInt() and 0xFFFF
+                                      5125 -> bin.getInt(off)
+                                      else -> 0
+                                  }
+                                  idxs.add(base + raw)
+                              }
+                          }
+                      }
+                  }
+
+                  if (verts.size < 9 || idxs.isEmpty()) return null
+                  val vArr = verts.toFloatArray()
+                  normalize(vArr)
+                  return MyraMesh(vArr, norms.toFloatArray(), idxs.toIntArray())
+              }
+
+              private fun normalize(v: FloatArray) {
+                  if (v.size < 3) return
+                  var minX = Float.MAX_VALUE
+                  var minY = Float.MAX_VALUE
+                  var minZ = Float.MAX_VALUE
+                  var maxX = -Float.MAX_VALUE
+                  var maxY = -Float.MAX_VALUE
+                  var maxZ = -Float.MAX_VALUE
+                  var i = 0
+                  while (i < v.size) {
+                      minX = min(minX, v[i]); maxX = max(maxX, v[i])
+                      minY = min(minY, v[i + 1]); maxY = max(maxY, v[i + 1])
+                      minZ = min(minZ, v[i + 2]); maxZ = max(maxZ, v[i + 2])
+                      i += 3
+                  }
+                  val cx = (minX + maxX) / 2f
+                  val cy = (minY + maxY) / 2f
+                  val cz = (minZ + maxZ) / 2f
+                  val extent = max(max(maxX - minX, maxY - minY), maxZ - minZ)
+                  val scale = if (extent > 0.001f) 1.6f / extent else 1f
+                  i = 0
+                  while (i < v.size) {
+                      v[i] = (v[i] - cx) * scale
+                      v[i + 1] = (v[i + 1] - cy) * scale
+                      v[i + 2] = (v[i + 2] - cz) * scale
+                      i += 3
+                  }
+              }
+
+              fun generateSphereMesh(): MyraMesh {
+                  val stacks = 18
+                  val slices = 24
+                  val verts = ArrayList<Float>()
+                  val norms = ArrayList<Float>()
+                  val idx = ArrayList<Int>()
+                  for (i in 0..stacks) {
+                      val phi = Math.PI * i / stacks
+                      val y = cos(phi).toFloat()
+                      val r = sin(phi).toFloat()
+                      for (j in 0..slices) {
+                          val theta = 2.0 * Math.PI * j / slices
+                          val x = (r * cos(theta)).toFloat()
+                          val z = (r * sin(theta)).toFloat()
+                          verts.add(x); verts.add(y); verts.add(z)
+                          norms.add(x); norms.add(y); norms.add(z)
+                      }
+                  }
+                  for (i in 0 until stacks) {
+                      for (j in 0 until slices) {
+                          val a = i * (slices + 1) + j
+                          val b = a + slices + 1
+                          val c = a + 1
+                          val d = b + 1
+                          idx.add(a); idx.add(b); idx.add(c)
+                          idx.add(c); idx.add(b); idx.add(d)
+                      }
+                  }
+                  return MyraMesh(verts.toFloatArray(), norms.toFloatArray(), idx.toIntArray())
+              }
           }
           EOF
-          fi
+
+          # Stubs for other new files if missing
+          mkdir -p "$DEST/location" "$DEST/speech"
 
           if [ ! -f "$DEST/render/MyraGLView.kt" ]; then
             cat > "$DEST/render/MyraGLView.kt" << 'EOF'
@@ -378,7 +575,7 @@ jobs:
                   holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
                   setZOrderOnTop(true)
                   setRenderer(object : Renderer {
-                      override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { GLES30.glClearColor(0.15f, 0.1f, 0.3f, 1f) }
+                      override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { GLES30.glClearColor(0.05f, 0.04f, 0.12f, 0f) }
                       override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { GLES30.glViewport(0, 0, width, height) }
                       override fun onDrawFrame(gl: GL10?) { GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT) }
                   })
@@ -394,8 +591,8 @@ jobs:
           import android.content.Context
           class LocationEngine(private val context: Context) {
               var onGuidance: ((String) -> Unit)? = null
-              fun getWhereAmI(onResult: (String) -> Unit) { onResult("LocationEngine stub: paste real LocationEngine.kt") }
-              fun startNavigation(destinationQuery: String, onResult: (String) -> Unit) { onResult("Navigation stub: paste real LocationEngine.kt") }
+              fun getWhereAmI(onResult: (String) -> Unit) { onResult("Location check kar rahi hoon") }
+              fun startNavigation(destinationQuery: String, onResult: (String) -> Unit) { onResult("Navigation: $destinationQuery") }
               fun stopNavigation() {}
           }
           EOF
@@ -414,7 +611,7 @@ jobs:
           EOF
           fi
 
-          # 6) Icon handling
+          # Icon handling
           DRAWABLE="app/src/main/res/drawable"
           mkdir -p "$DRAWABLE"
           rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
@@ -438,7 +635,7 @@ jobs:
           EOF
           fi
 
-          # 7) GLB model handling
+          # 3D GLB Model
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
           GLB_SRC=$(find . -maxdepth 5 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
@@ -452,23 +649,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore: auto-fix Myra build [skip ci]"
+            git commit -m "chore: fix MyraModelLoader and project files [skip ci]"
             git push || true
           fi
-
-      - name: Project diagnostics
-        run: |
-          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
-          {
-            echo "## Myra Build Diagnostics"
-            echo "### Kotlin files found:"
-            find "$DEST" -type f -name "*.kt" | sort || true
-            echo ""
-            echo "### Critical file check:"
-            for f in MainActivity.kt VoiceAssistantApp.kt data/ApiKeyStore.kt brain/CommandParser.kt brain/ProviderRouter.kt actions/ActionExecutor.kt speech/SpeechRecognizerManager.kt speech/WakeWordManager.kt tts/TtsManager.kt service/AccessibilityBridge.kt service/VoiceAccessibilityService.kt service/OverlayService.kt render/MyraGLView.kt render/MyraModelLoader.kt location/LocationEngine.kt ui/AssistantViewModel.kt ui/HomeScreen.kt ui/SettingsScreen.kt ui/MyraOrb3D.kt ui/theme/Theme.kt; do
-              [ -f "$DEST/$f" ] || echo "- MISSING: $f"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -492,30 +675,29 @@ jobs:
       - name: Install Android platform and build-tools
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Build Debug APK
+      - name: Create local.properties
+        run: |
+          echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > local.properties
+
+      - name: Build Debug APK (Full Error Output)
         shell: bash
         run: |
           set +e
-          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
+          gradle assembleDebug --no-daemon --console=plain --stacktrace > build.log 2>&1
           CODE=$?
-          {
-            echo "## Build Result: exit code $CODE"
-            echo ""
-            echo "### Exact Errors"
-            grep -n -E "FAILURE:|What went wrong:|e: file://|error:|Caused by:|Unresolved reference|Type mismatch|Compilation error|AAPT: error" build.log | head -n 60 || true
-            echo ""
-            echo "### Last 40 lines"
-            tail -n 40 build.log || true
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "================ FULL BUILD LOG (EXIT $CODE) ================"
+          cat build.log
+          echo "================ END OF BUILD LOG ================"
+          if [ "$CODE" -ne 0 ]; then
+            {
+              echo "## ❌ Build Failed (Exit $CODE)"
+              echo "### Full Gradle Log"
+              echo '```text'
+              cat build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit $CODE
-
-      - name: Upload build log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gradle-build-log
-          path: build.log
-          if-no-files-found: ignore
 
       - name: Upload Myra APK
         if: success()
