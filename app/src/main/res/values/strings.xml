@@ -1,7 +1,5 @@
 <resources>
-    <string name="app_name">Voice Assistant</string>
-    <string name="accessibility_service_label">Voice Assistant Control</string>
-    <string name="accessibility_service_description">
-        Allows Voice Assistant to perform taps, text entry and navigation on your behalf.
-    </string>
+    <string name="app_name">Myra</string>
+    <string name="accessibility_service_label">Myra Full Phone Control</string>
+    <string name="accessibility_service_description">Myra uses Accessibility to read screen, tap, type, scroll, swipe and control apps.</string>
 </resources>

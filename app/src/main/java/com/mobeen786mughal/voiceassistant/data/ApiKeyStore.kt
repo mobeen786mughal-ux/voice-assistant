@@ -6,19 +6,14 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 class ApiKeyStore(context: Context) {
-
     private val appContext = context.applicationContext
-
     private val prefs: SharedPreferences by lazy {
         try {
             val masterKey = MasterKey.Builder(appContext)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
-
             EncryptedSharedPreferences.create(
-                appContext,
-                "secure_voice_assistant_prefs",
-                masterKey,
+                appContext, "secure_voice_assistant_prefs", masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
@@ -76,20 +71,11 @@ class ApiKeyStore(context: Context) {
         const val PROVIDER_GROQ = "groq"
         const val PROVIDER_OPENAI = "openai"
         const val PROVIDER_CLAUDE = "claude"
-
-        val PROVIDER_LIST = listOf(
-            PROVIDER_GEMINI,
-            PROVIDER_GROQ,
-            PROVIDER_OPENAI,
-            PROVIDER_CLAUDE
-        )
-
+        val PROVIDER_LIST = listOf(PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OPENAI, PROVIDER_CLAUDE)
         const val DEFAULT_SYSTEM_PROMPT =
             "You are Myra, an advanced Android AI voice assistant with FULL phone control and location navigation. " +
             "Always return STRICT JSON only: " +
-            "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|TYPE_TEXT|SCROLL|SWIPE|TAP_POINT|BACK|HOME|RECENTS|NOTIFICATIONS|QUICK_SETTINGS|MEDIA|VOLUME|READ_SCREEN|WHERE_AM_I|NAVIGATE|STOP_NAVIGATION|STEALTH_MODE|STOP|CHAT\",\"args\":{...},\"reply\":\"short reply\"}. " +
-            "Use exact visible screen labels from screen nodes for TAP_TEXT. Use WHERE_AM_I when user asks location. Use NAVIGATE with args.destination for directions. Use STEALTH_MODE for private low-volume mode."
-
+            "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|TYPE_TEXT|SCROLL|SWIPE|TAP_POINT|BACK|HOME|RECENTS|NOTIFICATIONS|QUICK_SETTINGS|MEDIA|VOLUME|READ_SCREEN|WHERE_AM_I|NAVIGATE|STOP_NAVIGATION|STEALTH_MODE|STOP|CHAT\",\"args\":{...},\"reply\":\"short reply\"}."
         private const val KEY_SELECTED_PROVIDER = "selected_provider"
         private const val KEY_SPEECH_LOCALE = "speech_locale"
         private const val KEY_AUTO_SPEAK = "auto_speak"
