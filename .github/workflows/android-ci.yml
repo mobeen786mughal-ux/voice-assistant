@@ -18,10 +18,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix project structure, model and icon
+      - name: Auto-fix full Myra project
         run: |
           set -e
 
+          # Root gradle.properties
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+
+          # Root settings.gradle.kts
           cat > settings.gradle.kts << 'EOF'
           pluginManagement {
               repositories {
@@ -41,6 +52,16 @@ jobs:
           include(":app")
           EOF
 
+          # Root build.gradle.kts
+          cat > build.gradle.kts << 'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          EOF
+
+          # app/build.gradle.kts
           mkdir -p app
           cat > app/build.gradle.kts << 'EOF'
           plugins {
@@ -90,7 +111,7 @@ jobs:
               implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
               implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
               implementation("androidx.activity:activity-compose:1.9.3")
-              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
               implementation("androidx.compose.ui:ui")
               implementation("androidx.compose.ui:ui-graphics")
               implementation("androidx.compose.ui:ui-tooling-preview")
@@ -107,35 +128,143 @@ jobs:
           DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
           mkdir -p "$DEST"
 
+          # Move/merge misplaced packages into proper package path
           for d in actions brain data service speech tts ui render location; do
             if [ -d "$d" ]; then
               mkdir -p "$DEST/$d"
-              cp -rn "$d"/. "$DEST/$d"/ 2>/dev/null || true
+              cp -r "$d"/. "$DEST/$d"/
               rm -rf "$d"
             fi
             if [ -d "app/$d" ]; then
               mkdir -p "$DEST/$d"
-              cp -rn "app/$d"/. "$DEST/$d"/ 2>/dev/null || true
+              cp -r "app/$d"/. "$DEST/$d"/
               rm -rf "app/$d"
             fi
           done
 
           for f in MainActivity.kt VoiceAssistantApp.kt; do
-            if [ -f "$f" ]; then cp -n "$f" "$DEST/$f" || true; rm -f "$f"; fi
-            if [ -f "app/$f" ]; then cp -n "app/$f" "$DEST/$f" || true; rm -f "app/$f"; fi
+            if [ -f "$f" ]; then cp "$f" "$DEST/$f"; rm -f "$f"; fi
+            if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
           done
 
-          # Icon handling (Myra_app_icon.webp)
+          # Ensure complete valid ApiKeyStore.kt (fixes partial snippet issue)
+          mkdir -p "$DEST/data"
+          cat > "$DEST/data/ApiKeyStore.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.data
+
+          import android.content.Context
+          import android.content.SharedPreferences
+          import androidx.security.crypto.EncryptedSharedPreferences
+          import androidx.security.crypto.MasterKey
+
+          class ApiKeyStore(context: Context) {
+
+              private val appContext = context.applicationContext
+
+              private val prefs: SharedPreferences by lazy {
+                  try {
+                      val masterKey = MasterKey.Builder(appContext)
+                          .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                          .build()
+
+                      EncryptedSharedPreferences.create(
+                          appContext,
+                          "secure_voice_assistant_prefs",
+                          masterKey,
+                          EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                          EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                      )
+                  } catch (e: Exception) {
+                      appContext.getSharedPreferences("fallback_voice_assistant_prefs", Context.MODE_PRIVATE)
+                  }
+              }
+
+              var selectedProvider: String
+                  get() = prefs.getString(KEY_SELECTED_PROVIDER, PROVIDER_GEMINI) ?: PROVIDER_GEMINI
+                  set(value) = prefs.edit().putString(KEY_SELECTED_PROVIDER, value).apply()
+
+              var speechLocale: String
+                  get() = prefs.getString(KEY_SPEECH_LOCALE, "en-IN") ?: "en-IN"
+                  set(value) = prefs.edit().putString(KEY_SPEECH_LOCALE, value).apply()
+
+              var autoSpeak: Boolean
+                  get() = prefs.getBoolean(KEY_AUTO_SPEAK, true)
+                  set(value) = prefs.edit().putBoolean(KEY_AUTO_SPEAK, value).apply()
+
+              var systemPrompt: String
+                  get() = prefs.getString(KEY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
+                  set(value) = prefs.edit().putString(KEY_SYSTEM_PROMPT, value).apply()
+
+              fun getApiKey(provider: String): String =
+                  prefs.getString("key_$provider", "") ?: ""
+
+              fun setApiKey(provider: String, key: String) {
+                  prefs.edit().putString("key_$provider", key.trim()).apply()
+              }
+
+              fun getModel(provider: String): String {
+                  val saved = prefs.getString("model_$provider", null)
+                  if (!saved.isNullOrBlank()) return saved
+                  return defaultModelFor(provider)
+              }
+
+              fun setModel(provider: String, model: String) {
+                  prefs.edit().putString("model_$provider", model.trim()).apply()
+              }
+
+              fun isProviderConfigured(provider: String): Boolean =
+                  getApiKey(provider).isNotBlank() && getModel(provider).isNotBlank()
+
+              fun defaultModelFor(provider: String): String = when (provider) {
+                  PROVIDER_GEMINI -> "gemini-2.5-flash"
+                  PROVIDER_GROQ -> "llama-3.3-70b-versatile"
+                  PROVIDER_OPENAI -> "gpt-4o-mini"
+                  PROVIDER_CLAUDE -> "claude-sonnet-4-20250514"
+                  else -> "gemini-2.5-flash"
+              }
+
+              companion object {
+                  const val PROVIDER_GEMINI = "gemini"
+                  const val PROVIDER_GROQ = "groq"
+                  const val PROVIDER_OPENAI = "openai"
+                  const val PROVIDER_CLAUDE = "claude"
+
+                  val PROVIDER_LIST = listOf(
+                      PROVIDER_GEMINI,
+                      PROVIDER_GROQ,
+                      PROVIDER_OPENAI,
+                      PROVIDER_CLAUDE
+                  )
+
+                  const val DEFAULT_SYSTEM_PROMPT =
+                      "You are Myra, an advanced Android AI voice assistant with FULL phone control and location navigation. " +
+                      "Always return STRICT JSON only: " +
+                      "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|TYPE_TEXT|SCROLL|SWIPE|TAP_POINT|BACK|HOME|RECENTS|NOTIFICATIONS|QUICK_SETTINGS|MEDIA|VOLUME|READ_SCREEN|WHERE_AM_I|NAVIGATE|STOP_NAVIGATION|STEALTH_MODE|STOP|CHAT\",\"args\":{...},\"reply\":\"short reply\"}. " +
+                      "Use exact visible screen labels from screen nodes for TAP_TEXT. Use WHERE_AM_I when user asks location. Use NAVIGATE with args.destination for directions. Use STEALTH_MODE for private low-volume mode."
+
+                  private const val KEY_SELECTED_PROVIDER = "selected_provider"
+                  private const val KEY_SPEECH_LOCALE = "speech_locale"
+                  private const val KEY_AUTO_SPEAK = "auto_speak"
+                  private const val KEY_SYSTEM_PROMPT = "system_prompt"
+              }
+          }
+          EOF
+
+          # Icon handling: convert Myra_app_icon.webp to PNG or fallback vector
           DRAWABLE="app/src/main/res/drawable"
           mkdir -p "$DRAWABLE"
+          rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
           ICON_SRC=$(find . -maxdepth 5 \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
-            rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png"
-            cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
-          else
-            if [ ! -f "$DRAWABLE/myra_icon.webp" ] && [ ! -f "$DRAWABLE/myra_icon.png" ]; then
-              rm -f "$DRAWABLE/myra_icon.xml"
-              cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
+            if command -v ffmpeg >/dev/null 2>&1; then
+              ffmpeg -y -i "$ICON_SRC" "$DRAWABLE/myra_icon.png" >/dev/null 2>&1 || true
+            fi
+            if [ ! -f "$DRAWABLE/myra_icon.png" ]; then
+              cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
+            fi
+          fi
+          if [ ! -f "$DRAWABLE/myra_icon.png" ] && [ ! -f "$DRAWABLE/myra_icon.webp" ]; then
+            cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp"
               android:height="108dp"
@@ -147,15 +276,15 @@ jobs:
               <path android:fillColor="#FFFFFF" android:pathData="M54,44a10,10 0,1 0,0.1 0z"/>
           </vector>
           EOF
-            fi
           fi
 
-          # 3D Model handling (uruha_rushia_-_hololive_vtuber.glb)
+          # 3D Model handling (.glb -> assets/myra.glb)
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
           GLB_SRC=$(find . -maxdepth 5 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
           if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
             cp "$GLB_SRC" "$ASSETS/myra.glb"
+            echo "3D Model set from: $GLB_SRC"
           fi
 
           rm -f MIT License
@@ -167,7 +296,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore: auto-fix Myra structure [skip ci]"
+            git commit -m "chore: auto-fix Myra 3.0 build [skip ci]"
             git push || true
           fi
 
@@ -202,10 +331,7 @@ jobs:
           echo "=========================================="
           echo "GRADLE EXIT CODE: $CODE"
           echo "=========================================="
-          echo "========== EXACT COMPILER / GRADLE ERRORS =========="
-          grep -n -E "^e: |^w: .*error|FAILURE:|What went wrong:|> Task .* FAILED|Caused by:|error:|Unresolved reference|Type mismatch" build.log | head -n 120 || true
-          echo "========== LAST 40 LINES =========="
-          tail -n 40 build.log || true
+          cat build.log
           exit $CODE
 
       - name: Upload build log on failure
