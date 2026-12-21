@@ -1,0 +1,28 @@
+
+---
+
+## 2️⃣ `.gitignore`
+
+```gitignore
+# Android
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Keystores
+*.jks
+*.keystore
+
+# API keys & secrets
+secrets.properties
+google-services.json
+
+# Kotlin
+*.kotlin_module
