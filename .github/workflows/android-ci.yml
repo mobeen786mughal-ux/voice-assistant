@@ -18,245 +18,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix Myra 3D Filament, Voice Engine & Theme
+      - name: Fix MyraGLView.kt (Filament 1.51.6 API)
         run: |
           set -e
-
-          cat > gradle.properties << 'EOF'
-          org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
-          org.gradle.parallel=true
-          org.gradle.caching=true
-          android.useAndroidX=true
-          android.nonTransitiveRClass=true
-          kotlin.code.style=official
-          EOF
-
-          cat > settings.gradle.kts << 'EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "Myra"
-          include(":app")
-          EOF
-
-          cat > build.gradle.kts << 'EOF'
-          plugins {
-              id("com.android.application") version "8.7.3" apply false
-              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
-              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
-          }
-          EOF
-
-          mkdir -p app
-          cat > app/build.gradle.kts << 'EOF'
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-              id("org.jetbrains.kotlin.plugin.compose")
-          }
-
-          android {
-              namespace = "com.mobeen786mughal.voiceassistant"
-              compileSdk = 35
-
-              defaultConfig {
-                  applicationId = "com.mobeen786mughal.voiceassistant"
-                  minSdk = 26
-                  targetSdk = 35
-                  versionCode = 6
-                  versionName = "3.3.0-Myra"
-              }
-
-              buildTypes {
-                  release {
-                      isMinifyEnabled = false
-                  }
-              }
-
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-
-              kotlinOptions {
-                  jvmTarget = "17"
-              }
-
-              buildFeatures {
-                  compose = true
-              }
-
-              packaging {
-                  resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
-              }
-          }
-
-          dependencies {
-              implementation("androidx.core:core-ktx:1.13.1")
-              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
-              implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
-              implementation("androidx.activity:activity-compose:1.9.3")
-              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
-              implementation("androidx.compose.ui:ui")
-              implementation("androidx.compose.ui:ui-graphics")
-              implementation("androidx.compose.ui:ui-tooling-preview")
-              implementation("androidx.compose.material3:material3")
-              implementation("androidx.compose.material:material-icons-extended")
-              implementation("androidx.navigation:navigation-compose:2.8.3")
-              implementation("androidx.security:security-crypto:1.1.0-alpha06")
-              implementation("com.squareup.okhttp3:okhttp:4.12.0")
-              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-
-              implementation("com.google.android.filament:filament-android:1.51.6")
-              implementation("com.google.android.filament:gltfio-android:1.51.6")
-
-              debugImplementation("androidx.compose.ui:ui-tooling")
-          }
-          EOF
-
-          mkdir -p app/src/main/res/values app/src/main/res/xml app/src/main/res/drawable
-
-          cat > app/src/main/res/values/strings.xml << 'EOF'
-          <resources>
-              <string name="app_name">Myra</string>
-              <string name="accessibility_service_label">Myra Full Phone Control</string>
-              <string name="accessibility_service_description">Myra uses Accessibility to control apps, taps, typing, scrolling and navigation.</string>
-          </resources>
-          EOF
-
-          cat > app/src/main/res/values/colors.xml << 'EOF'
-          <resources>
-              <color name="brand_primary">#8B5CF6</color>
-              <color name="brand_on_primary">#FFFFFF</color>
-              <color name="brand_background">#070610</color>
-              <color name="brand_surface">#120F24</color>
-          </resources>
-          EOF
-
-          cat > app/src/main/res/values/themes.xml << 'EOF'
-          <resources xmlns:tools="http://schemas.android.com/tools">
-              <style name="Theme.VoiceAssistant" parent="android:Theme.Material.NoActionBar">
-                  <item name="android:statusBarColor">#070610</item>
-                  <item name="android:navigationBarColor">#070610</item>
-                  <item name="android:windowBackground">#070610</item>
-                  <item name="android:windowLightStatusBar" tools:targetApi="23">false</item>
-              </style>
-          </resources>
-          EOF
-
-          cat > app/src/main/res/xml/accessibility_service_config.xml << 'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeAllMask"
-              android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
-              android:canPerformGestures="true"
-              android:canRetrieveWindowContent="true"
-              android:description="@string/accessibility_service_description"
-              android:notificationTimeout="80"/>
-          EOF
-
-          cat > app/src/main/AndroidManifest.xml << 'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              xmlns:tools="http://schemas.android.com/tools">
-
-              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-              <uses-permission android:name="android.permission.INTERNET"/>
-              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
-              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
-              <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
-              <uses-permission android:name="android.permission.CALL_PHONE"/>
-              <uses-permission android:name="android.permission.SEND_SMS"/>
-              <uses-permission android:name="android.permission.READ_CONTACTS"/>
-              <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
-              <uses-permission android:name="android.permission.CAMERA"/>
-              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
-              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
-              <uses-permission android:name="android.permission.BLUETOOTH"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
-              <uses-permission android:name="android.permission.FLASHLIGHT"/>
-              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
-              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
-                  tools:ignore="QueryAllPackagesPermission"/>
-
-              <application
-                  android:name=".VoiceAssistantApp"
-                  android:allowBackup="false"
-                  android:hardwareAccelerated="true"
-                  android:icon="@drawable/myra_icon"
-                  android:label="@string/app_name"
-                  android:supportsRtl="true"
-                  android:theme="@style/Theme.VoiceAssistant"
-                  android:usesCleartextTraffic="true"
-                  tools:targetApi="35">
-
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:theme="@style/Theme.VoiceAssistant">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-
-                  <service
-                      android:name=".service.VoiceAccessibilityService"
-                      android:exported="false"
-                      android:label="@string/accessibility_service_label"
-                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-                      <intent-filter>
-                          <action android:name="android.accessibilityservice.AccessibilityService"/>
-                      </intent-filter>
-                      <meta-data
-                          android:name="android.accessibilityservice"
-                          android:resource="@xml/accessibility_service_config"/>
-                  </service>
-
-                  <service
-                      android:name=".service.OverlayService"
-                      android:exported="false"
-                      android:foregroundServiceType="microphone|location"/>
-
-              </application>
-          </manifest>
-          EOF
-
-          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
+          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant/render"
           mkdir -p "$DEST"
 
-          for d in actions brain data service speech tts ui render location; do
-            if [ -d "$d" ]; then mkdir -p "$DEST/$d"; cp -r "$d"/. "$DEST/$d"/; rm -rf "$d"; fi
-            if [ -d "app/$d" ]; then mkdir -p "$DEST/$d"; cp -r "app/$d"/. "$DEST/$d"/; rm -rf "app/$d"; fi
-          done
-
-          for f in MainActivity.kt VoiceAssistantApp.kt; do
-            if [ -f "$f" ]; then cp "$f" "$DEST/$f"; rm -f "$f"; fi
-            if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
-          done
-
-          mkdir -p "$DEST/data" "$DEST/service" "$DEST/actions" "$DEST/render" "$DEST/location" "$DEST/speech" "$DEST/ui/theme"
-
-          # --- Fixed Filament 1.51.6 Real GLB Renderer ---
-          cat > "$DEST/render/MyraGLView.kt" << 'EOF'
+          cat > "$DEST/MyraGLView.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.render
 
           import android.content.Context
@@ -265,6 +33,7 @@ jobs:
           import android.os.Handler
           import android.os.Looper
           import android.view.Choreographer
+          import android.view.Surface
           import android.view.TextureView
           import android.widget.FrameLayout
           import com.google.android.filament.Camera
@@ -300,6 +69,7 @@ jobs:
               private var view: View? = null
               private var camera: Camera? = null
               private var swapChain: SwapChain? = null
+              private var nativeSurface: Surface? = null
               private var assetLoader: AssetLoader? = null
               private var resourceLoader: ResourceLoader? = null
               private var asset: FilamentAsset? = null
@@ -382,7 +152,7 @@ jobs:
                   Choreographer.getInstance().removeFrameCallback(frameCallback)
               }
 
-              private fun initEngine(surface: SurfaceTexture) {
+              private fun initEngine(surfaceTexture: SurfaceTexture) {
                   try { Filament.init() } catch (_: Throwable) {}
 
                   val eng = Engine.create()
@@ -410,7 +180,6 @@ jobs:
                   camera = cam
                   v.camera = cam
 
-                  // Ambient PBR light so uploaded VTuber GLB textures are bright and clear
                   try {
                       val sh = floatArrayOf(0.65f, 0.55f, 0.95f)
                       val ibl = IndirectLight.Builder()
@@ -421,9 +190,10 @@ jobs:
                       sc.indirectLight = ibl
                   } catch (_: Throwable) {}
 
-                  val swap = eng.createSwapChain(surface)
+                  val s = Surface(surfaceTexture)
+                  nativeSurface = s
+                  val swap = eng.createSwapChain(s)
                   swapChain = swap
-                  rend.setSwapChain(swap)
 
                   updateCameraProjection()
                   attached = true
@@ -565,6 +335,8 @@ jobs:
                   indirectLight = null
                   try { swapChain?.let { engine?.destroySwapChain(it) } } catch (_: Throwable) {}
                   swapChain = null
+                  try { nativeSurface?.release() } catch (_: Throwable) {}
+                  nativeSurface = null
                   try { renderer?.let { engine?.destroyRenderer(it) } } catch (_: Throwable) {}
                   renderer = null
                   try { view?.let { engine?.destroyView(it) } } catch (_: Throwable) {}
@@ -584,41 +356,11 @@ jobs:
           }
           EOF
 
-          # Copy uploaded GLB model anywhere in repo to assets/myra.glb
-          ASSETS="app/src/main/assets"
-          mkdir -p "$ASSETS"
-          GLB_SRC=$(find . -type f -iname "*.glb" ! -path "./app/src/main/assets/myra.glb" | head -n 1 || true)
-          if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
-            cp "$GLB_SRC" "$ASSETS/myra.glb"
-            echo "✅ Found GLB model: $GLB_SRC"
-          fi
-          ls -lh "$ASSETS/myra.glb" || echo "⚠️ WARNING: myra.glb not found in repo!"
-
-          # Copy uploaded Icon (Myra_app_icon.webp)
-          DRAWABLE="app/src/main/res/drawable"
-          rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
-          ICON_SRC=$(find . -type f \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
-          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
-            cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
-            echo "✅ Found icon: $ICON_SRC"
-          else
-            cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
-              <path android:fillColor="#8B5CF6" android:pathData="M54,18a36,36 0,1 0,0.1 0z"/>
-              <path android:fillColor="#38BDF8" android:pathData="M54,30a24,24 0,1 0,0.1 0z"/>
-              <path android:fillColor="#FFFFFF" android:pathData="M54,44a10,10 0,1 0,0.1 0z"/>
-          </vector>
-          EOF
-          fi
-
-          rm -f MIT License
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "fix: Filament 1.51.6 MyraGLView API errors [skip ci]"
+            git commit -m "fix: remove Renderer.setSwapChain, use Surface for Filament swapchain [skip ci]"
             git push || true
           fi
 
