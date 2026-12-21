@@ -25,4 +25,4 @@ Bring your own API key — pick **Gemini**, **Groq**, **OpenAI**, or **Claude** 
 
 1. Clone the repo:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/voice-assistant.git
+   git clone https://github.com/mobeen786mughal-ux/voice-assistant.git
