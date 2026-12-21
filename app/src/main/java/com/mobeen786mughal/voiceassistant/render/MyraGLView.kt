@@ -6,6 +6,7 @@ import android.opengl.Matrix
 import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
+import android.view.Surface
 import android.view.TextureView
 import android.widget.FrameLayout
 import com.google.android.filament.Camera
@@ -41,6 +42,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
     private var view: View? = null
     private var camera: Camera? = null
     private var swapChain: SwapChain? = null
+    private var nativeSurface: Surface? = null
     private var assetLoader: AssetLoader? = null
     private var resourceLoader: ResourceLoader? = null
     private var asset: FilamentAsset? = null
@@ -123,7 +125,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
     }
 
-    private fun initEngine(surface: SurfaceTexture) {
+    private fun initEngine(surfaceTexture: SurfaceTexture) {
         try { Filament.init() } catch (_: Throwable) {}
 
         val eng = Engine.create()
@@ -151,7 +153,6 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         camera = cam
         v.camera = cam
 
-        // Ambient PBR light so uploaded VTuber GLB textures are bright and clear
         try {
             val sh = floatArrayOf(0.65f, 0.55f, 0.95f)
             val ibl = IndirectLight.Builder()
@@ -162,9 +163,10 @@ class MyraGLView(context: Context) : FrameLayout(context) {
             sc.indirectLight = ibl
         } catch (_: Throwable) {}
 
-        val swap = eng.createSwapChain(surface)
+        val s = Surface(surfaceTexture)
+        nativeSurface = s
+        val swap = eng.createSwapChain(s)
         swapChain = swap
-        rend.setSwapChain(swap)
 
         updateCameraProjection()
         attached = true
@@ -306,6 +308,8 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         indirectLight = null
         try { swapChain?.let { engine?.destroySwapChain(it) } } catch (_: Throwable) {}
         swapChain = null
+        try { nativeSurface?.release() } catch (_: Throwable) {}
+        nativeSurface = null
         try { renderer?.let { engine?.destroyRenderer(it) } } catch (_: Throwable) {}
         renderer = null
         try { view?.let { engine?.destroyView(it) } } catch (_: Throwable) {}
