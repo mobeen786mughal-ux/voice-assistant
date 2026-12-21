@@ -18,11 +18,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix project structure
+      - name: Auto-fix structure, GLB model and icon
         run: |
           set -e
 
-          # 1. Ensure settings.gradle.kts
           cat > settings.gradle.kts << 'EOF'
           pluginManagement {
               repositories {
@@ -38,11 +37,10 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "VoiceAssistant"
+          rootProject.name = "Myra"
           include(":app")
           EOF
 
-          # 2. Ensure app/build.gradle.kts
           mkdir -p app
           cat > app/build.gradle.kts << 'EOF'
           plugins {
@@ -59,8 +57,8 @@ jobs:
                   applicationId = "com.mobeen786mughal.voiceassistant"
                   minSdk = 26
                   targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0.0"
+                  versionCode = 3
+                  versionName = "3.0.0-Myra"
               }
 
               buildTypes {
@@ -106,44 +104,59 @@ jobs:
           }
           EOF
 
-          # 3. Move misplaced Kotlin packages from root or app/ into proper path
           DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
           mkdir -p "$DEST"
-
-          for d in actions brain data service speech tts ui; do
-            if [ -d "$d" ]; then
-              mkdir -p "$DEST/$d"
-              cp -r "$d"/. "$DEST/$d"/
-              rm -rf "$d"
-            fi
-            if [ -d "app/$d" ]; then
-              mkdir -p "$DEST/$d"
-              cp -r "app/$d"/. "$DEST/$d"/
-              rm -rf "app/$d"
-            fi
+          for d in actions brain data service speech tts ui render location; do
+            if [ -d "$d" ]; then mkdir -p "$DEST/$d"; cp -r "$d"/. "$DEST/$d"/; rm -rf "$d"; fi
+            if [ -d "app/$d" ]; then mkdir -p "$DEST/$d"; cp -r "app/$d"/. "$DEST/$d"/; rm -rf "app/$d"; fi
           done
-
           for f in MainActivity.kt VoiceAssistantApp.kt; do
-            if [ -f "$f" ]; then
-              cp "$f" "$DEST/$f"
-              rm -f "$f"
-            fi
-            if [ -f "app/$f" ]; then
-              cp "app/$f" "$DEST/$f"
-              rm -f "app/$f"
-            fi
+            if [ -f "$f" ]; then cp "$f" "$DEST/$f"; rm -f "$f"; fi
+            if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
           done
 
-          # 4. Print files for verification
-          echo "=== PROJECT FILES ==="
-          find app -maxdepth 8 -type f | sort
+          # --- ICON: Myra_app_icon.webp ---
+          DRAWABLE="app/src/main/res/drawable"
+          mkdir -p "$DRAWABLE"
+          ICON_SRC=$(find . -maxdepth 4 -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" | head -n 1 || true)
+          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
+            rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png"
+            cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
+            echo "Using uploaded icon: $ICON_SRC"
+          else
+            if [ ! -f "$DRAWABLE/myra_icon.webp" ] && [ ! -f "$DRAWABLE/myra_icon.png" ]; then
+              cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#8B5CF6" android:pathData="M54,18a36,36 0,1 0,0.1 0z"/>
+              <path android:fillColor="#38BDF8" android:pathData="M54,30a24,24 0,1 0,0.1 0z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M54,44a10,10 0,1 0,0.1 0z"/>
+          </vector>
+          EOF
+            fi
+          fi
 
-          # 5. Commit structure fix back to repo
+          # --- 3D MODEL: uruha_rushia_-_hololive_vtuber.glb ---
+          ASSETS="app/src/main/assets"
+          mkdir -p "$ASSETS"
+          GLB_SRC=$(find . -maxdepth 4 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
+          if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
+            cp "$GLB_SRC" "$ASSETS/myra.glb"
+            echo "Using uploaded 3D model: $GLB_SRC"
+          fi
+
+          # Clean duplicate root license files
+          rm -f MIT License
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore: auto-fix project structure [skip ci]"
+            git commit -m "chore: auto-configure Myra 3D model, icon and structure [skip ci]"
             git push || true
           fi
 
@@ -177,9 +190,7 @@ jobs:
 
       - name: Show build log on failure
         if: failure()
-        run: |
-          echo "===== BUILD LOG TAIL ====="
-          tail -n 250 build.log || true
+        run: tail -n 250 build.log || true
 
       - name: Upload build log on failure
         if: failure()
@@ -189,10 +200,10 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
-      - name: Upload Debug APK
+      - name: Upload Myra APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
+          name: Myra-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
