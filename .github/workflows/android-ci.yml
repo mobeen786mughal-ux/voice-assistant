@@ -18,13 +18,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fix WakeWordManager & MyraVoiceEngine + Gradle stability
+      - name: Auto-fix Offline OpenGL GLB Renderer + Bundle Model & Icon
         run: |
           set -e
-          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
-          mkdir -p "$DEST/speech" "$DEST/render" "$DEST/ui/theme"
 
-          # 1) Fix gradle.properties to prevent daemon crash
           cat > gradle.properties << 'EOF'
           org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8
           org.gradle.daemon=false
@@ -35,249 +32,925 @@ jobs:
           kotlin.code.style=official
           EOF
 
-          # 2) Restore pauseWakeOnly() in MyraVoiceEngine.kt
-          cat > "$DEST/speech/MyraVoiceEngine.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.speech
+          cat > settings.gradle.kts << 'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Myra"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts << 'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          EOF
+
+          mkdir -p app
+          cat > app/build.gradle.kts << 'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.mobeen786mughal.voiceassistant"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.mobeen786mughal.voiceassistant"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 7
+                  versionName = "3.4.0-Myra"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+
+              packaging {
+                  resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+              implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.ui:ui-tooling-preview")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.navigation:navigation-compose:2.8.3")
+              implementation("androidx.security:security-crypto:1.1.0-alpha06")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+              debugImplementation("androidx.compose.ui:ui-tooling")
+          }
+          EOF
+
+          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
+          mkdir -p "$DEST/render" "$DEST/ui" "$DEST/speech" "$DEST/service" "$DEST/data" "$DEST/brain" "$DEST/actions" "$DEST/tts" "$DEST/location"
+
+          for d in actions brain data service speech tts ui render location; do
+            if [ -d "$d" ]; then mkdir -p "$DEST/$d"; cp -r "$d"/. "$DEST/$d"/; rm -rf "$d"; fi
+            if [ -d "app/$d" ]; then mkdir -p "$DEST/$d"; cp -r "app/$d"/. "$DEST/$d"/; rm -rf "app/$d"; fi
+          done
+
+          for f in MainActivity.kt VoiceAssistantApp.kt; do
+            if [ -f "$f" ]; then cp "$f" "$DEST/$f"; rm -f "$f"; fi
+            if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
+          done
+
+          # --- 1) Full Offline GLB Parser with Embedded Textures ---
+          cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.render
 
           import android.content.Context
-          import android.content.Intent
-          import android.os.Bundle
-          import android.os.Handler
-          import android.os.Looper
-          import android.speech.RecognitionListener
-          import android.speech.RecognizerIntent
-          import android.speech.SpeechRecognizer
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import kotlin.math.cos
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.sin
+          import kotlin.math.sqrt
 
-          object MyraVoiceEngine {
-              private val mainHandler = Handler(Looper.getMainLooper())
-              private var recognizer: SpeechRecognizer? = null
-              private var appContext: Context? = null
-              private var localeTag: String = "en-IN"
+          data class GlbPrimitive(
+              val positions: FloatArray,
+              val normals: FloatArray,
+              val texCoords: FloatArray?,
+              val indices: IntArray,
+              val bitmap: Bitmap?,
+              val baseColor: FloatArray
+          )
 
-              @Volatile private var mode: String = "IDLE"
-              @Volatile private var wakeEnabled: Boolean = false
-              @Volatile private var retryCount: Int = 0
+          data class GlbModel(
+              val primitives: List<GlbPrimitive>
+          )
 
-              private var onWakeCallback: ((String) -> Unit)? = null
-              private var onPartialCallback: ((String) -> Unit)? = null
-              private var onCommandCallback: ((String) -> Unit)? = null
-              private var onErrorCallback: ((String) -> Unit)? = null
-              private var pendingRestart: Runnable? = null
+          object MyraModelLoader {
 
-              private val wakeRegex = Regex("""\b(myra|maira|meera|myraa|mira)\b""", RegexOption.IGNORE_CASE)
+              @Volatile
+              private var cached: GlbModel? = null
 
-              private val listener = object : RecognitionListener {
-                  override fun onReadyForSpeech(params: Bundle?) {}
-                  override fun onBeginningOfSpeech() {}
-                  override fun onRmsChanged(rmsdB: Float) {}
-                  override fun onBufferReceived(buffer: ByteArray?) {}
-                  override fun onEndOfSpeech() {}
+              fun loadFromAssets(context: Context): GlbModel {
+                  cached?.let { return it }
+                  val loaded = tryLoadGlb(context)
+                  val model = if (loaded != null && loaded.primitives.isNotEmpty()) loaded else generateSphereModel()
+                  cached = model
+                  return model
+              }
 
-                  override fun onError(error: Int) {
-                      when (error) {
-                          SpeechRecognizer.ERROR_NO_MATCH,
-                          SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                              retryCount = 0
-                              scheduleRestart(300L)
-                          }
-                          SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                              retryCount++
-                              if (retryCount <= 2) {
-                                  scheduleRestart(900L)
-                              } else {
-                                  retryCount = 0
-                                  mainHandler.post { onErrorCallback?.invoke("Suno... phir se bolo") }
-                                  stopAndResumeWake(1000L)
+              private fun tryLoadGlb(context: Context): GlbModel? {
+                  val assets = context.assets
+                  val names = try { assets.list("")?.toList().orEmpty() } catch (_: Exception) { emptyList() }
+                  val target = when {
+                      "myra.glb" in names -> "myra.glb"
+                      else -> names.firstOrNull { it.endsWith(".glb", true) }
+                  } ?: return null
+
+                  return try {
+                      val bytes = assets.open(target).use { it.readBytes() }
+                      parseGlb(bytes)
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              private fun parseGlb(bytes: ByteArray): GlbModel? {
+                  if (bytes.size < 20) return null
+                  val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                  if (buf.int != 0x46546C67) return null
+                  buf.int
+                  buf.int
+
+                  var jsonChunk: ByteArray? = null
+                  var binChunk: ByteArray? = null
+                  while (buf.remaining() >= 8) {
+                      val chunkLen = buf.int
+                      val chunkType = buf.int
+                      if (chunkLen <= 0 || chunkLen > buf.remaining()) break
+                      val data = ByteArray(chunkLen)
+                      buf.get(data)
+                      if (chunkType == 0x4E4F534A) jsonChunk = data
+                      else if (chunkType == 0x004E4942) binChunk = data
+                  }
+                  if (jsonChunk == null || binChunk == null) return null
+
+                  val root = JSONObject(String(jsonChunk, Charsets.UTF_8))
+                  val bin = ByteBuffer.wrap(binChunk).order(ByteOrder.LITTLE_ENDIAN)
+                  val views = root.optJSONArray("bufferViews") ?: return null
+                  val accessors = root.optJSONArray("accessors") ?: return null
+
+                  val imageBitmaps = ArrayList<Bitmap?>()
+                  val images = root.optJSONArray("images")
+                  if (images != null) {
+                      for (i in 0 until images.length()) {
+                          val img = images.optJSONObject(i)
+                          var bmp: Bitmap? = null
+                          if (img != null && img.has("bufferView")) {
+                              val bv = views.optJSONObject(img.optInt("bufferView", -1))
+                              if (bv != null) {
+                                  val off = bv.optInt("byteOffset", 0)
+                                  val len = bv.optInt("byteLength", 0)
+                                  if (off >= 0 && len > 0 && off + len <= binChunk.size) {
+                                      try {
+                                          bmp = BitmapFactory.decodeByteArray(binChunk, off, len)
+                                      } catch (_: Throwable) {}
+                                  }
                               }
                           }
-                          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                              mainHandler.post { onErrorCallback?.invoke("Mic permission chahiye") }
+                          imageBitmaps.add(bmp)
+                      }
+                  }
+
+                  val textureImgIdx = ArrayList<Int>()
+                  val textures = root.optJSONArray("textures")
+                  if (textures != null) {
+                      for (i in 0 until textures.length()) {
+                          val t = textures.optJSONObject(i)
+                          textureImgIdx.add(t?.optInt("source", -1) ?: -1)
+                      }
+                  }
+
+                  val matBitmaps = ArrayList<Bitmap?>()
+                  val matColors = ArrayList<FloatArray>()
+                  val materials = root.optJSONArray("materials")
+                  if (materials != null) {
+                      for (i in 0 until materials.length()) {
+                          val m = materials.optJSONObject(i)
+                          val pbr = m?.optJSONObject("pbrMetallicRoughness")
+                          var bmp: Bitmap? = null
+                          val texInfo = pbr?.optJSONObject("baseColorTexture")
+                          if (texInfo != null) {
+                              val texIdx = texInfo.optInt("index", -1)
+                              if (texIdx in textureImgIdx.indices) {
+                                  val imgIdx = textureImgIdx[texIdx]
+                                  if (imgIdx in imageBitmaps.indices) bmp = imageBitmaps[imgIdx]
+                              }
                           }
-                          else -> scheduleRestart(600L)
-                      }
-                  }
-
-                  override fun onResults(results: Bundle?) {
-                      val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-                      if (text.isBlank()) { scheduleRestart(300L); return }
-
-                      if (mode == "WAKE") {
-                          val match = wakeRegex.find(text)
-                          if (match != null) {
-                              val trailing = text.substring(match.range.last + 1).trim().trimStart(',', '.', ' ', ':', '-')
-                              mode = "PROCESSING"
-                              if (trailing.length >= 2) mainHandler.post { onWakeCallback?.invoke(trailing) }
-                              else mainHandler.post { onWakeCallback?.invoke("") }
-                          } else scheduleRestart(250L)
-                      } else if (mode == "COMMAND") {
-                          mode = "PROCESSING"
-                          retryCount = 0
-                          mainHandler.post { onCommandCallback?.invoke(text) }
-                      }
-                  }
-
-                  override fun onPartialResults(partialResults: Bundle?) {
-                      if (mode == "COMMAND") {
-                          val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-                          if (p.isNotBlank()) mainHandler.post { onPartialCallback?.invoke(p) }
-                      }
-                  }
-
-                  override fun onEvent(eventType: Int, params: Bundle?) {}
-              }
-
-              private fun ensureRecognizer(context: Context) {
-                  val ctx = context.applicationContext
-                  appContext = ctx
-                  if (recognizer == null) {
-                      try {
-                          recognizer = SpeechRecognizer.createSpeechRecognizer(ctx).also {
-                              it.setRecognitionListener(listener)
+                          val color = floatArrayOf(1f, 1f, 1f, 1f)
+                          val factor = pbr?.optJSONArray("baseColorFactor")
+                          if (factor != null && factor.length() >= 4) {
+                              for (k in 0 until 4) color[k] = factor.optDouble(k, 1.0).toFloat()
                           }
-                      } catch (_: Throwable) {}
+                          matBitmaps.add(bmp)
+                          matColors.add(color)
+                      }
                   }
-              }
 
-              private fun cancelPending() {
-                  pendingRestart?.let { mainHandler.removeCallbacks(it) }
-                  pendingRestart = null
-              }
+                  val primitives = ArrayList<GlbPrimitive>()
+                  val meshes = root.optJSONArray("meshes") ?: return null
+                  for (mi in 0 until meshes.length()) {
+                      val mesh = meshes.optJSONObject(mi) ?: continue
+                      val prims = mesh.optJSONArray("primitives") ?: continue
+                      for (pi in 0 until prims.length()) {
+                          val prim = prims.optJSONObject(pi) ?: continue
+                          if (prim.optInt("mode", 4) != 4) continue
+                          val attrs = prim.optJSONObject("attributes") ?: continue
+                          val posIdx = attrs.optInt("POSITION", -1)
+                          if (posIdx < 0) continue
+                          val positions = readFloatAccessor(accessors, views, bin, posIdx, 3) ?: continue
+                          val vertexCount = positions.size / 3
+                          if (vertexCount <= 0) continue
 
-              private fun scheduleRestart(delayMs: Long) {
-                  cancelPending()
-                  val ctx = appContext ?: return
-                  val targetMode = mode
-                  if (targetMode != "WAKE" && targetMode != "COMMAND") return
-                  val r = Runnable {
-                      if (mode == targetMode) startListeningInternal(ctx, targetMode)
+                          val indices = if (prim.has("indices")) {
+                              readIndices(accessors, views, bin, prim.optInt("indices", -1), vertexCount)
+                          } else IntArray(vertexCount) { it }
+                          if (indices.isEmpty()) continue
+
+                          var normals = if (attrs.has("NORMAL")) {
+                              readFloatAccessor(accessors, views, bin, attrs.optInt("NORMAL", -1), 3)
+                          } else null
+                          if (normals == null || normals.size != positions.size) {
+                              normals = computeNormals(positions, indices)
+                          }
+
+                          val texCoords = if (attrs.has("TEXCOORD_0")) {
+                              readTexCoordAccessor(accessors, views, bin, attrs.optInt("TEXCOORD_0", -1))
+                          } else null
+
+                          val matIdx = prim.optInt("material", -1)
+                          val bmp = if (matIdx in matBitmaps.indices) matBitmaps[matIdx] else null
+                          val color = if (matIdx in matColors.indices) matColors[matIdx] else floatArrayOf(1f, 1f, 1f, 1f)
+                          primitives.add(GlbPrimitive(positions, normals, texCoords, indices, bmp, color))
+                      }
                   }
-                  pendingRestart = r
-                  mainHandler.postDelayed(r, delayMs)
+
+                  if (primitives.isEmpty()) return null
+                  normalizePrimitives(primitives)
+                  return GlbModel(primitives)
               }
 
-              fun enableWakeWord(context: Context, locale: String = "en-IN", onWake: (String) -> Unit) {
-                  mainHandler.post {
-                      wakeEnabled = true
-                      localeTag = locale
-                      onWakeCallback = onWake
-                      ensureRecognizer(context)
-                      if (mode != "COMMAND" && mode != "PROCESSING") {
-                          mode = "WAKE"
-                          retryCount = 0
-                          cancelPending()
-                          recognizer?.cancel()
-                          scheduleRestart(250L)
+              private fun readFloatAccessor(accessors: JSONArray, views: JSONArray, bin: ByteBuffer, accIdx: Int, comps: Int): FloatArray? {
+                  if (accIdx < 0) return null
+                  val acc = accessors.optJSONObject(accIdx) ?: return null
+                  if (acc.optInt("componentType", 0) != 5126) return null
+                  val view = views.optJSONObject(acc.optInt("bufferView", -1)) ?: return null
+                  val count = acc.optInt("count", 0)
+                  val byteOffset = view.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+                  val stride = view.optInt("byteStride", 0).let { if (it <= 0) comps * 4 else it }
+                  val out = FloatArray(count * comps)
+                  for (i in 0 until count) {
+                      val base = byteOffset + i * stride
+                      if (base + comps * 4 > bin.capacity()) break
+                      for (c in 0 until comps) out[i * comps + c] = bin.getFloat(base + c * 4)
+                  }
+                  return out
+              }
+
+              private fun readTexCoordAccessor(accessors: JSONArray, views: JSONArray, bin: ByteBuffer, accIdx: Int): FloatArray? {
+                  if (accIdx < 0) return null
+                  val acc = accessors.optJSONObject(accIdx) ?: return null
+                  val view = views.optJSONObject(acc.optInt("bufferView", -1)) ?: return null
+                  val count = acc.optInt("count", 0)
+                  val compType = acc.optInt("componentType", 5126)
+                  val byteOffset = view.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+                  val elemSize = when (compType) { 5126 -> 8; 5123 -> 4; 5121 -> 2; else -> return null }
+                  val stride = view.optInt("byteStride", 0).let { if (it <= 0) elemSize else it }
+                  val out = FloatArray(count * 2)
+                  for (i in 0 until count) {
+                      val base = byteOffset + i * stride
+                      if (base + elemSize > bin.capacity()) break
+                      when (compType) {
+                          5126 -> {
+                              out[i * 2] = bin.getFloat(base)
+                              out[i * 2 + 1] = bin.getFloat(base + 4)
+                          }
+                          5123 -> {
+                              out[i * 2] = (bin.getShort(base).toInt() and 0xFFFF) / 65535f
+                              out[i * 2 + 1] = (bin.getShort(base + 2).toInt() and 0xFFFF) / 65535f
+                          }
+                          5121 -> {
+                              out[i * 2] = (bin.get(base).toInt() and 0xFF) / 255f
+                              out[i * 2 + 1] = (bin.get(base + 1).toInt() and 0xFF) / 255f
+                          }
+                      }
+                  }
+                  return out
+              }
+
+              private fun readIndices(accessors: JSONArray, views: JSONArray, bin: ByteBuffer, accIdx: Int, vertexCount: Int): IntArray {
+                  if (accIdx < 0) return IntArray(vertexCount) { it }
+                  val acc = accessors.optJSONObject(accIdx) ?: return IntArray(vertexCount) { it }
+                  val view = views.optJSONObject(acc.optInt("bufferView", -1)) ?: return IntArray(vertexCount) { it }
+                  val count = acc.optInt("count", 0)
+                  val compType = acc.optInt("componentType", 5123)
+                  val byteOffset = view.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+                  val step = when (compType) { 5121 -> 1; 5123 -> 2; 5125 -> 4; else -> 2 }
+                  val out = IntArray(count)
+                  for (i in 0 until count) {
+                      val off = byteOffset + i * step
+                      if (off + step > bin.capacity()) break
+                      out[i] = when (compType) {
+                          5121 -> bin.get(off).toInt() and 0xFF
+                          5123 -> bin.getShort(off).toInt() and 0xFFFF
+                          5125 -> bin.getInt(off)
+                          else -> 0
+                      }.coerceIn(0, (vertexCount - 1).coerceAtLeast(0))
+                  }
+                  return out
+              }
+
+              private fun computeNormals(positions: FloatArray, indices: IntArray): FloatArray {
+                  val norms = FloatArray(positions.size)
+                  var i = 0
+                  while (i + 2 < indices.size) {
+                      val ia = indices[i] * 3; val ib = indices[i + 1] * 3; val ic = indices[i + 2] * 3
+                      i += 3
+                      val ax = positions[ia]; val ay = positions[ia + 1]; val az = positions[ia + 2]
+                      val bx = positions[ib]; val by = positions[ib + 1]; val bz = positions[ib + 2]
+                      val cx = positions[ic]; val cy = positions[ic + 1]; val cz = positions[ic + 2]
+                      val ux = bx - ax; val uy = by - ay; val uz = bz - az
+                      val vx = cx - ax; val vy = cy - ay; val vz = cz - az
+                      val nx = uy * vz - uz * vy
+                      val ny = uz * vx - ux * vz
+                      val nz = ux * vy - uy * vx
+                      for (idx in intArrayOf(ia, ib, ic)) {
+                          norms[idx] += nx; norms[idx + 1] += ny; norms[idx + 2] += nz
+                      }
+                  }
+                  var k = 0
+                  while (k < norms.size) {
+                      val x = norms[k]; val y = norms[k + 1]; val z = norms[k + 2]
+                      val len = sqrt(x * x + y * y + z * z)
+                      if (len > 0.0001f) { norms[k] = x / len; norms[k + 1] = y / len; norms[k + 2] = z / len }
+                      else { norms[k] = 0f; norms[k + 1] = 1f; norms[k + 2] = 0f }
+                      k += 3
+                  }
+                  return norms
+              }
+
+              private fun normalizePrimitives(primitives: List<GlbPrimitive>) {
+                  var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+                  var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+
+                  for (p in primitives) {
+                      var i = 0
+                      while (i < p.positions.size) {
+                          val x = p.positions[i]; val y = p.positions[i + 1]; val z = p.positions[i + 2]
+                          minX = min(minX, x); maxX = max(maxX, x)
+                          minY = min(minY, y); maxY = max(maxY, y)
+                          minZ = min(minZ, z); maxZ = max(maxZ, z)
+                          i += 3
+                      }
+                  }
+                  val cx = (minX + maxX) / 2f
+                  val cy = (minY + maxY) / 2f
+                  val cz = (minZ + maxZ) / 2f
+                  val extent = max(max(maxX - minX, maxY - minY), maxZ - minZ)
+                  val scale = if (extent > 0.001f) 1.85f / extent else 1f
+
+                  for (p in primitives) {
+                      var i = 0
+                      while (i < p.positions.size) {
+                          p.positions[i] = (p.positions[i] - cx) * scale
+                          p.positions[i + 1] = (p.positions[i + 1] - cy) * scale
+                          p.positions[i + 2] = (p.positions[i + 2] - cz) * scale
+                          i += 3
                       }
                   }
               }
 
-              fun disableWakeWord() {
-                  mainHandler.post {
-                      wakeEnabled = false
-                      if (mode == "WAKE") {
-                          mode = "IDLE"
-                          cancelPending()
-                          recognizer?.cancel()
+              fun generateSphereModel(): GlbModel {
+                  val stacks = 24
+                  val slices = 32
+                  val verts = ArrayList<Float>()
+                  val norms = ArrayList<Float>()
+                  val uvs = ArrayList<Float>()
+                  val idx = ArrayList<Int>()
+                  for (i in 0..stacks) {
+                      val phi = Math.PI * i / stacks
+                      val y = cos(phi).toFloat()
+                      val r = sin(phi).toFloat()
+                      for (j in 0..slices) {
+                          val theta = 2.0 * Math.PI * j / slices
+                          val x = (r * cos(theta)).toFloat()
+                          val z = (r * sin(theta)).toFloat()
+                          verts.add(x); verts.add(y); verts.add(z)
+                          norms.add(x); norms.add(y); norms.add(z)
+                          uvs.add(j.toFloat() / slices); uvs.add(i.toFloat() / stacks)
                       }
                   }
-              }
-
-              fun pauseWakeOnly() {
-                  mainHandler.post {
-                      if (mode == "WAKE") {
-                          mode = "PROCESSING"
-                          cancelPending()
-                          recognizer?.cancel()
+                  for (i in 0 until stacks) {
+                      for (j in 0 until slices) {
+                          val a = i * (slices + 1) + j
+                          val b = a + slices + 1
+                          val c = a + 1
+                          val d = b + 1
+                          idx.add(a); idx.add(b); idx.add(c)
+                          idx.add(c); idx.add(b); idx.add(d)
                       }
                   }
-              }
-
-              fun listenForCommand(context: Context, locale: String = "en-IN", onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
-                  mainHandler.post {
-                      localeTag = locale
-                      onPartialCallback = onPartial
-                      onCommandCallback = onResult
-                      onErrorCallback = onError
-                      ensureRecognizer(context)
-                      mode = "COMMAND"
-                      retryCount = 0
-                      cancelPending()
-                      recognizer?.cancel()
-                      scheduleRestart(220L)
-                  }
-              }
-
-              fun stopCommandListeningAndResumeWake(delayMs: Long = 500L) {
-                  mainHandler.post {
-                      cancelPending()
-                      recognizer?.cancel()
-                      if (wakeEnabled) {
-                          mode = "WAKE"
-                          retryCount = 0
-                          scheduleRestart(delayMs)
-                      } else mode = "IDLE"
-                  }
-              }
-
-              private fun stopAndResumeWake(delayMs: Long) {
-                  mainHandler.post {
-                      cancelPending()
-                      recognizer?.cancel()
-                      if (wakeEnabled) {
-                          mode = "WAKE"
-                          retryCount = 0
-                          scheduleRestart(delayMs)
-                      } else mode = "IDLE"
-                  }
-              }
-
-              private fun startListeningInternal(ctx: Context, targetMode: String) {
-                  val sr = recognizer ?: return
-                  val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
-                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
-                      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, targetMode == "COMMAND")
-                      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                  }
-                  try { sr.startListening(intent) } catch (_: Throwable) { scheduleRestart(800L) }
+                  return GlbModel(listOf(
+                      GlbPrimitive(
+                          positions = verts.toFloatArray(),
+                          normals = norms.toFloatArray(),
+                          texCoords = uvs.toFloatArray(),
+                          indices = idx.toIntArray(),
+                          bitmap = null,
+                          baseColor = floatArrayOf(0.56f, 0.36f, 0.98f, 1f)
+                      )
+                  ))
               }
           }
           EOF
 
-          # 3) Fix WakeWordManager wrapper
-          cat > "$DEST/speech/WakeWordManager.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.speech
+          # --- 2) Pure Offline OpenGL ES 3.0 Renderer ---
+          cat > "$DEST/render/MyraGLView.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.render
 
           import android.content.Context
+          import android.graphics.PixelFormat
+          import android.opengl.GLES30
+          import android.opengl.GLSurfaceView
+          import android.opengl.GLUtils
+          import android.opengl.Matrix
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.nio.FloatBuffer
+          import java.nio.IntBuffer
+          import java.util.concurrent.Executors
+          import javax.microedition.khronos.egl.EGLConfig
+          import javax.microedition.khronos.opengles.GL10
+          import kotlin.math.sin
 
-          class WakeWordManager(
-              private val context: Context,
-              private val localeTag: String = "en-IN",
-              private val onWakeWord: (String) -> Unit
-          ) {
-              fun start() = MyraVoiceEngine.enableWakeWord(context, localeTag, onWakeWord)
-              fun stop() = MyraVoiceEngine.disableWakeWord()
-              fun pause() = MyraVoiceEngine.pauseWakeOnly()
-              fun resume() = MyraVoiceEngine.stopCommandListeningAndResumeWake(400L)
+          class MyraGLView(context: Context) : GLSurfaceView(context) {
+
+              private val renderer = MyraGLRenderer()
+              private val loader = Executors.newSingleThreadExecutor()
+
+              init {
+                  setEGLContextClientVersion(3)
+                  setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+                  holder.setFormat(PixelFormat.TRANSLUCENT)
+                  setZOrderOnTop(true)
+                  setRenderer(renderer)
+                  renderMode = RENDERMODE_CONTINUOUSLY
+                  loadModelAsync(context.applicationContext)
+              }
+
+              private fun loadModelAsync(ctx: Context) {
+                  loader.execute {
+                      val model = MyraModelLoader.loadFromAssets(ctx)
+                      renderer.setModel(model)
+                  }
+              }
+
+              fun setVisualState(listening: Boolean, processing: Boolean, speaking: Boolean) {
+                  renderer.listening = listening
+                  renderer.processing = processing
+                  renderer.speaking = speaking
+              }
+
+              fun onResumeView() { onResume() }
+              fun onPauseView() { onPause() }
+
+              override fun onDetachedFromWindow() {
+                  loader.shutdownNow()
+                  super.onDetachedFromWindow()
+              }
+
+              private class MyraGLRenderer : Renderer {
+
+                  @Volatile var listening = false
+                  @Volatile var processing = false
+                  @Volatile var speaking = false
+
+                  @Volatile private var pendingModel: GlbModel? = null
+
+                  private var program = 0
+                  private var uMvp = 0
+                  private var uModel = 0
+                  private var uTexture = 0
+                  private var uHasTexture = 0
+                  private var uBaseColor = 0
+                  private var uMode = 0
+                  private var uTime = 0
+                  private var dummyTex = 0
+
+                  private val projection = FloatArray(16)
+                  private val viewM = FloatArray(16)
+                  private val modelM = FloatArray(16)
+                  private val mvp = FloatArray(16)
+
+                  private val gpuPrimitives = ArrayList<GpuPrimitive>()
+                  private var startNanos = System.nanoTime()
+                  private var surfaceW = 1
+                  private var surfaceH = 1
+
+                  private data class GpuPrimitive(
+                      val vboPos: Int,
+                      val vboNorm: Int,
+                      val vboUv: Int,
+                      val hasUv: Boolean,
+                      val ibo: Int,
+                      val indexCount: Int,
+                      val texId: Int,
+                      val baseColor: FloatArray
+                  )
+
+                  fun setModel(model: GlbModel) {
+                      pendingModel = model
+                  }
+
+                  override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                      GLES30.glClearColor(0f, 0f, 0f, 0f)
+                      GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+                      GLES30.glEnable(GLES30.GL_BLEND)
+                      GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                      startNanos = System.nanoTime()
+                      setupShader()
+                      createDummyTexture()
+                  }
+
+                  override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+                      surfaceW = width.coerceAtLeast(1)
+                      surfaceH = height.coerceAtLeast(1)
+                      GLES30.glViewport(0, 0, surfaceW, surfaceH)
+                      val aspect = surfaceW.toFloat() / surfaceH.toFloat()
+                      Matrix.perspectiveM(projection, 0, 34f, aspect, 0.1f, 100f)
+                  }
+
+                  override fun onDrawFrame(gl: GL10?) {
+                      GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+
+                      if (gpuPrimitives.isEmpty()) {
+                          val m = pendingModel
+                          if (m != null) {
+                              uploadModel(m)
+                              pendingModel = null
+                          }
+                      }
+                      if (gpuPrimitives.isEmpty()) return
+
+                      val timeSec = (System.nanoTime() - startNanos) / 1_000_000_000f
+                      val pulse = when {
+                          listening -> 1.06f + 0.04f * sin(timeSec * 6f)
+                          processing -> 1.03f + 0.03f * sin(timeSec * 9f)
+                          speaking -> 1.05f + 0.04f * sin(timeSec * 11f)
+                          else -> 1.0f + 0.02f * sin(timeSec * 2.2f)
+                      }
+                      val rotSpeed = when {
+                          processing -> 85f
+                          listening -> 42f
+                          speaking -> 60f
+                          else -> 22f
+                      }
+
+                      Matrix.setLookAtM(viewM, 0, 0f, 0f, 4.1f, 0f, 0f, 0f, 0f, 1f, 0f)
+                      Matrix.setIdentityM(modelM, 0)
+                      val bob = 0.06f * sin(timeSec * 1.8f)
+                      Matrix.translateM(modelM, 0, 0f, bob, 0f)
+                      Matrix.rotateM(modelM, 0, -5f + 3f * sin(timeSec * 0.9f), 1f, 0f, 0f)
+                      Matrix.rotateM(modelM, 0, (timeSec * rotSpeed) % 360f, 0f, 1f, 0f)
+                      Matrix.scaleM(modelM, 0, pulse, pulse, pulse)
+
+                      Matrix.multiplyMM(mvp, 0, viewM, 0, modelM, 0)
+                      Matrix.multiplyMM(mvp, 0, projection, 0, mvp, 0)
+
+                      val mode = when {
+                          listening -> 1
+                          processing -> 2
+                          speaking -> 3
+                          else -> 0
+                      }
+
+                      GLES30.glUseProgram(program)
+                      GLES30.glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+                      GLES30.glUniformMatrix4fv(uModel, 1, false, modelM, 0)
+                      GLES30.glUniform1i(uMode, mode)
+                      GLES30.glUniform1f(uTime, timeSec)
+
+                      for (p in gpuPrimitives) {
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vboPos)
+                          GLES30.glEnableVertexAttribArray(0)
+                          GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
+
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vboNorm)
+                          GLES30.glEnableVertexAttribArray(1)
+                          GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 0, 0)
+
+                          if (p.hasUv) {
+                              GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vboUv)
+                              GLES30.glEnableVertexAttribArray(2)
+                              GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 0, 0)
+                          } else {
+                              GLES30.glDisableVertexAttribArray(2)
+                          }
+
+                          GLES30.glUniform4fv(uBaseColor, 1, p.baseColor, 0)
+
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                          if (p.texId != 0) {
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, p.texId)
+                              GLES30.glUniform1i(uHasTexture, 1)
+                          } else {
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, dummyTex)
+                              GLES30.glUniform1i(uHasTexture, 0)
+                          }
+                          GLES30.glUniform1i(uTexture, 0)
+
+                          GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, p.ibo)
+                          GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+                      }
+
+                      GLES30.glDisableVertexAttribArray(0)
+                      GLES30.glDisableVertexAttribArray(1)
+                      GLES30.glDisableVertexAttribArray(2)
+                      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+                      GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
+                  }
+
+                  private fun uploadModel(model: GlbModel) {
+                      for (prim in model.primitives) {
+                          val posBuf = toFloatBuffer(prim.positions)
+                          val normBuf = toFloatBuffer(prim.normals)
+                          val idxBuf = toIntBuffer(prim.indices)
+
+                          val vbos = IntArray(3)
+                          GLES30.glGenBuffers(3, vbos, 0)
+                          val vboPos = vbos[0]
+                          val vboNorm = vbos[1]
+                          var vboUv = 0
+
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboPos)
+                          GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.positions.size * 4, posBuf, GLES30.GL_STATIC_DRAW)
+
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboNorm)
+                          GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.normals.size * 4, normBuf, GLES30.GL_STATIC_DRAW)
+
+                          val hasUv: Boolean
+                          if (prim.texCoords != null && prim.texCoords.isNotEmpty()) {
+                              val uvBuf = toFloatBuffer(prim.texCoords)
+                              vboUv = vbos[2]
+                              GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboUv)
+                              GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.texCoords.size * 4, uvBuf, GLES30.GL_STATIC_DRAW)
+                              hasUv = true
+                          } else {
+                              hasUv = false
+                          }
+
+                          val iboArr = IntArray(1)
+                          GLES30.glGenBuffers(1, iboArr, 0)
+                          val ibo = iboArr[0]
+                          GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
+                          GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, prim.indices.size * 4, idxBuf, GLES30.GL_STATIC_DRAW)
+
+                          var texId = 0
+                          val bmp = prim.bitmap
+                          if (bmp != null) {
+                              val texArr = IntArray(1)
+                              GLES30.glGenTextures(1, texArr, 0)
+                              texId = texArr[0]
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                              try {
+                                  GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+                              } catch (_: Throwable) {}
+                              try { bmp.recycle() } catch (_: Throwable) {}
+                          }
+
+                          gpuPrimitives.add(
+                              GpuPrimitive(
+                                  vboPos = vboPos,
+                                  vboNorm = vboNorm,
+                                  vboUv = vboUv,
+                                  hasUv = hasUv,
+                                  ibo = ibo,
+                                  indexCount = prim.indices.size,
+                                  texId = texId,
+                                  baseColor = prim.baseColor
+                              )
+                          )
+                      }
+                  }
+
+                  private fun toFloatBuffer(arr: FloatArray): FloatBuffer {
+                      val b = ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                      b.put(arr).position(0)
+                      return b
+                  }
+
+                  private fun toIntBuffer(arr: IntArray): IntBuffer {
+                      val b = ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer()
+                      b.put(arr).position(0)
+                      return b
+                  }
+
+                  private fun createDummyTexture() {
+                      val tex = IntArray(1)
+                      GLES30.glGenTextures(1, tex, 0)
+                      dummyTex = tex[0]
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, dummyTex)
+                      val pixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+                      pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte())
+                      pixel.position(0)
+                      GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 1, 1, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixel)
+                      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+                      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+                  }
+
+                  private fun setupShader() {
+                      val vs = """
+                          #version 300 es
+                          layout(location = 0) in vec3 aPos;
+                          layout(location = 1) in vec3 aNormal;
+                          layout(location = 2) in vec2 aTexCoord;
+                          uniform mat4 uMvp;
+                          uniform mat4 uModel;
+                          out vec3 vNormal;
+                          out vec3 vPos;
+                          out vec2 vTexCoord;
+                          void main() {
+                              vPos = aPos;
+                              vNormal = mat3(uModel) * aNormal;
+                              vTexCoord = aTexCoord;
+                              gl_Position = uMvp * vec4(aPos, 1.0);
+                          }
+                      """.trimIndent()
+
+                      val fs = """
+                          #version 300 es
+                          precision mediump float;
+                          in vec3 vNormal;
+                          in vec3 vPos;
+                          in vec2 vTexCoord;
+                          uniform sampler2D uTexture;
+                          uniform int uHasTexture;
+                          uniform vec4 uBaseColor;
+                          uniform int uMode;
+                          uniform float uTime;
+                          out vec4 outColor;
+                          void main() {
+                              vec3 n = normalize(vNormal);
+                              vec3 lightDir = normalize(vec3(0.4, 0.7, 1.0));
+                              vec3 lightDir2 = normalize(vec3(-0.6, -0.2, 0.5));
+                              float diff = max(dot(n, lightDir), 0.0);
+                              float diff2 = max(dot(n, lightDir2), 0.0) * 0.4;
+                              float rim = pow(1.0 - abs(n.z), 2.0);
+                              vec3 baseCol;
+                              float alpha = uBaseColor.a;
+                              if (uHasTexture == 1) {
+                                  vec4 tex = texture(uTexture, vTexCoord);
+                                  baseCol = tex.rgb * uBaseColor.rgb;
+                                  alpha *= tex.a;
+                              } else {
+                                  baseCol = mix(vec3(0.56, 0.36, 0.98), vec3(0.22, 0.74, 0.97), 0.5 + 0.5 * n.y);
+                              }
+                              vec3 modeTint = vec3(0.0);
+                              if (uMode == 1) modeTint = vec3(0.2, 0.8, 1.0);
+                              else if (uMode == 2) modeTint = vec3(0.95, 0.65, 1.0);
+                              else if (uMode == 3) modeTint = vec3(0.7, 0.45, 1.0);
+                              vec3 color = baseCol * (0.55 + 0.45 * diff + diff2);
+                              color += vec3(0.65, 0.45, 1.0) * rim * 0.55;
+                              color += modeTint * 0.25;
+                              outColor = vec4(color, clamp(alpha, 0.0, 1.0));
+                          }
+                      """.trimIndent()
+
+                      val vShader = compile(GLES30.GL_VERTEX_SHADER, vs)
+                      val fShader = compile(GLES30.GL_FRAGMENT_SHADER, fs)
+                      program = GLES30.glCreateProgram()
+                      GLES30.glAttachShader(program, vShader)
+                      GLES30.glAttachShader(program, fShader)
+                      GLES30.glLinkProgram(program)
+                      GLES30.glDeleteShader(vShader)
+                      GLES30.glDeleteShader(fShader)
+
+                      uMvp = GLES30.glGetUniformLocation(program, "uMvp")
+                      uModel = GLES30.glGetUniformLocation(program, "uModel")
+                      uTexture = GLES30.glGetUniformLocation(program, "uTexture")
+                      uHasTexture = GLES30.glGetUniformLocation(program, "uHasTexture")
+                      uBaseColor = GLES30.glGetUniformLocation(program, "uBaseColor")
+                      uMode = GLES30.glGetUniformLocation(program, "uMode")
+                      uTime = GLES30.glGetUniformLocation(program, "uTime")
+                  }
+
+                  private fun compile(type: Int, src: String): Int {
+                      val s = GLES30.glCreateShader(type)
+                      GLES30.glShaderSource(s, src)
+                      GLES30.glCompileShader(s)
+                      return s
+                  }
+              }
           }
           EOF
 
-          # 4) Copy GLB model and icon
+          # --- 3) MyraOrb3D Compose Wrapper ---
+          cat > "$DEST/ui/MyraOrb3D.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.ui
+
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.DisposableEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.viewinterop.AndroidView
+          import com.mobeen786mughal.voiceassistant.render.MyraGLView
+
+          @Composable
+          fun MyraOrb3D(
+              isListening: Boolean,
+              isProcessing: Boolean,
+              isSpeaking: Boolean,
+              modifier: Modifier = Modifier,
+              size: Dp = 280.dp
+          ) {
+              var glRef by remember { mutableStateOf<MyraGLView?>(null) }
+
+              DisposableEffect(Unit) {
+                  onDispose {
+                      glRef?.onPauseView()
+                      glRef = null
+                  }
+              }
+
+              Box(modifier = modifier.size(size)) {
+                  AndroidView(
+                      modifier = Modifier.matchParentSize(),
+                      factory = { ctx ->
+                          MyraGLView(ctx).apply {
+                              setVisualState(isListening, isProcessing, isSpeaking)
+                              onResumeView()
+                              glRef = this
+                          }
+                      },
+                      update = { glView ->
+                          glView.setVisualState(isListening, isProcessing, isSpeaking)
+                      }
+                  )
+              }
+          }
+          EOF
+
+          # --- 4) Bundle offline GLB model into app/src/main/assets/myra.glb ---
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
           GLB_SRC=$(find . -type f -iname "*.glb" ! -path "./app/src/main/assets/myra.glb" | head -n 1 || true)
           if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
             cp "$GLB_SRC" "$ASSETS/myra.glb"
+            echo "✅ Bundled offline 3D model: $GLB_SRC -> $ASSETS/myra.glb"
+            ls -lh "$ASSETS/myra.glb"
+          else
+            echo "⚠️ WARNING: Koi .glb file repo mein nahi mili!"
           fi
 
+          # --- 5) Bundle icon offline ---
           DRAWABLE="app/src/main/res/drawable"
           mkdir -p "$DRAWABLE"
-          rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
           ICON_SRC=$(find . -type f \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
             cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
-          else
+            rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png"
+            echo "✅ Bundled icon: $ICON_SRC"
+          elif [ ! -f "$DRAWABLE/myra_icon.webp" ] && [ ! -f "$DRAWABLE/myra_icon.png" ]; then
             cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
@@ -294,7 +967,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "fix: restore pauseWakeOnly in MyraVoiceEngine + fix WakeWordManager + gradle daemon [skip ci]"
+            git commit -m "feat: pure offline OpenGL ES 3.0 textured GLB renderer [skip ci]"
             git push || true
           fi
 
@@ -322,6 +995,11 @@ jobs:
 
       - name: Create local.properties
         run: echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > local.properties
+
+      - name: Verify GLB in assets before build
+        run: |
+          ls -lh app/src/main/assets/myra.glb || echo "GLB NOT IN ASSETS"
+          unzip -l app/src/main/assets/myra.glb 2>/dev/null | head -n 5 || true
 
       - name: Build Debug APK
         shell: bash
