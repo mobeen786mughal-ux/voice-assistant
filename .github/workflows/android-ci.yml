@@ -75,8 +75,8 @@ jobs:
                   applicationId = "com.mobeen786mughal.voiceassistant"
                   minSdk = 26
                   targetSdk = 35
-                  versionCode = 7
-                  versionName = "3.4.0-Myra"
+                  versionCode = 8
+                  versionName = "3.5.0-Myra"
               }
 
               buildTypes {
@@ -930,27 +930,33 @@ jobs:
           }
           EOF
 
-          # --- 4) Bundle offline GLB model into app/src/main/assets/myra.glb ---
+          # --- 4) Bundle offline GLB model into app/src/main/assets/myra.glb (FIXED) ---
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
           GLB_SRC=$(find . -type f -iname "*.glb" ! -path "./app/src/main/assets/myra.glb" | head -n 1 || true)
           if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
-            cp "$GLB_SRC" "$ASSETS/myra.glb"
+            cp -f "$GLB_SRC" "$ASSETS/myra.glb"
             echo "✅ Bundled offline 3D model: $GLB_SRC -> $ASSETS/myra.glb"
             ls -lh "$ASSETS/myra.glb"
           else
             echo "⚠️ WARNING: Koi .glb file repo mein nahi mili!"
           fi
 
-          # --- 5) Bundle icon offline ---
+          # --- 5) Bundle icon offline (FIXED: prevent same file cp error) ---
           DRAWABLE="app/src/main/res/drawable"
           mkdir -p "$DRAWABLE"
+          ICON_TARGET="$DRAWABLE/myra_icon.webp"
           ICON_SRC=$(find . -type f \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
-            cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
+            # Source aur destination same ho to copy skip karo
+            if [ "$(realpath "$ICON_SRC")" != "$(realpath "$ICON_TARGET" 2>/dev/null || echo "different")" ]; then
+              cp -f "$ICON_SRC" "$ICON_TARGET"
+              echo "✅ Bundled icon from: $ICON_SRC"
+            else
+              echo "ℹ️ Icon already at correct path: $ICON_TARGET"
+            fi
             rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png"
-            echo "✅ Bundled icon: $ICON_SRC"
-          elif [ ! -f "$DRAWABLE/myra_icon.webp" ] && [ ! -f "$DRAWABLE/myra_icon.png" ]; then
+          elif [ ! -f "$ICON_TARGET" ] && [ ! -f "$DRAWABLE/myra_icon.png" ]; then
             cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
@@ -967,7 +973,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "feat: pure offline OpenGL ES 3.0 textured GLB renderer [skip ci]"
+            git commit -m "fix: prevent cp same-file error for icon + offline GLB renderer [skip ci]"
             git push || true
           fi
 
@@ -999,7 +1005,6 @@ jobs:
       - name: Verify GLB in assets before build
         run: |
           ls -lh app/src/main/assets/myra.glb || echo "GLB NOT IN ASSETS"
-          unzip -l app/src/main/assets/myra.glb 2>/dev/null | head -n 5 || true
 
       - name: Build Debug APK
         shell: bash
