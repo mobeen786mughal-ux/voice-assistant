@@ -8,23 +8,16 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import java.util.Locale
 
 object MyraVoiceEngine {
-
-    enum class Mode { STOPPED, WAKE_LISTENING, COMMAND_LISTENING, PROCESSING }
-
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var appContext: Context? = null
     private var localeTag: String = "en-IN"
 
-    @Volatile
-    private var mode: Mode = Mode.STOPPED
-    @Volatile
-    private var wakeEnabled: Boolean = false
-    @Volatile
-    private var retryCount: Int = 0
+    @Volatile private var mode: String = "IDLE"
+    @Volatile private var wakeEnabled: Boolean = false
+    @Volatile private var retryCount: Int = 0
 
     private var onWakeCallback: ((String) -> Unit)? = null
     private var onPartialCallback: ((String) -> Unit)? = null
@@ -46,80 +39,48 @@ object MyraVoiceEngine {
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     retryCount = 0
-                    scheduleRestart(if (mode == Mode.COMMAND_LISTENING) 300L else 350L)
+                    scheduleRestart(300L)
                 }
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                SpeechRecognizer.ERROR_CLIENT,
-                SpeechRecognizer.ERROR_AUDIO -> {
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                     retryCount++
-                    if (mode == Mode.COMMAND_LISTENING && retryCount <= 1) {
-                        scheduleRestart(700L)
+                    if (retryCount <= 2) {
+                        scheduleRestart(900L)
                     } else {
                         retryCount = 0
-                        if (mode == Mode.COMMAND_LISTENING) {
-                            mainHandler.post { onErrorCallback?.invoke("Suno... phir se bolo") }
-                            setModeForRestart(Mode.WAKE_LISTENING, 800L)
-                        } else if (wakeEnabled) {
-                            scheduleRestart(800L)
-                        }
+                        mainHandler.post { onErrorCallback?.invoke("Suno... phir se bolo") }
+                        stopAndResumeWake(1000L)
                     }
                 }
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     mainHandler.post { onErrorCallback?.invoke("Mic permission chahiye") }
                 }
-                else -> scheduleRestart(500L)
+                else -> scheduleRestart(600L)
             }
         }
 
         override fun onResults(results: Bundle?) {
-            val text = results
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+            if (text.isBlank()) { scheduleRestart(300L); return }
 
-            if (text.isBlank()) {
-                scheduleRestart(300L)
-                return
-            }
-
-            when (mode) {
-                Mode.WAKE_LISTENING -> {
-                    val match = wakeRegex.find(text)
-                    if (match != null) {
-                        val trailing = text.substring(match.range.last + 1)
-                            .trim()
-                            .trimStart(',', '.', ' ', ':', '-')
-                        if (trailing.length >= 2) {
-                            mode = Mode.PROCESSING
-                            mainHandler.post { onWakeCallback?.invoke(trailing) }
-                        } else {
-                            mode = Mode.PROCESSING
-                            mainHandler.post { onWakeCallback?.invoke("") }
-                        }
-                    } else {
-                        scheduleRestart(250L)
-                    }
-                }
-                Mode.COMMAND_LISTENING -> {
-                    mode = Mode.PROCESSING
-                    retryCount = 0
-                    mainHandler.post { onCommandCallback?.invoke(text) }
-                }
-                else -> {}
+            if (mode == "WAKE") {
+                val match = wakeRegex.find(text)
+                if (match != null) {
+                    val trailing = text.substring(match.range.last + 1).trim().trimStart(',', '.', ' ', ':', '-')
+                    mode = "PROCESSING"
+                    if (trailing.length >= 2) mainHandler.post { onWakeCallback?.invoke(trailing) }
+                    else mainHandler.post { onWakeCallback?.invoke("") }
+                } else scheduleRestart(250L)
+            } else if (mode == "COMMAND") {
+                mode = "PROCESSING"
+                retryCount = 0
+                mainHandler.post { onCommandCallback?.invoke(text) }
             }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            if (mode == Mode.COMMAND_LISTENING) {
-                val p = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
-                if (p.isNotBlank()) {
-                    mainHandler.post { onPartialCallback?.invoke(p) }
-                }
+            if (mode == "COMMAND") {
+                val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                if (p.isNotBlank()) mainHandler.post { onPartialCallback?.invoke(p) }
             }
         }
 
@@ -130,9 +91,11 @@ object MyraVoiceEngine {
         val ctx = context.applicationContext
         appContext = ctx
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(ctx).also {
-                it.setRecognitionListener(listener)
-            }
+            try {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(ctx).also {
+                    it.setRecognitionListener(listener)
+                }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -145,17 +108,12 @@ object MyraVoiceEngine {
         cancelPending()
         val ctx = appContext ?: return
         val targetMode = mode
-        if (targetMode != Mode.WAKE_LISTENING && targetMode != Mode.COMMAND_LISTENING) return
+        if (targetMode != "WAKE" && targetMode != "COMMAND") return
         val r = Runnable {
             if (mode == targetMode) startListeningInternal(ctx, targetMode)
         }
         pendingRestart = r
         mainHandler.postDelayed(r, delayMs)
-    }
-
-    private fun setModeForRestart(newMode: Mode, delayMs: Long) {
-        mode = newMode
-        scheduleRestart(delayMs)
     }
 
     fun enableWakeWord(context: Context, locale: String = "en-IN", onWake: (String) -> Unit) {
@@ -164,8 +122,8 @@ object MyraVoiceEngine {
             localeTag = locale
             onWakeCallback = onWake
             ensureRecognizer(context)
-            if (mode != Mode.COMMAND_LISTENING && mode != Mode.PROCESSING) {
-                mode = Mode.WAKE_LISTENING
+            if (mode != "COMMAND" && mode != "PROCESSING") {
+                mode = "WAKE"
                 retryCount = 0
                 cancelPending()
                 recognizer?.cancel()
@@ -177,28 +135,22 @@ object MyraVoiceEngine {
     fun disableWakeWord() {
         mainHandler.post {
             wakeEnabled = false
-            if (mode == Mode.WAKE_LISTENING) {
-                mode = Mode.STOPPED
+            if (mode == "WAKE") {
+                mode = "IDLE"
                 cancelPending()
                 recognizer?.cancel()
             }
         }
     }
 
-    fun listenForCommand(
-        context: Context,
-        locale: String = "en-IN",
-        onPartial: (String) -> Unit,
-        onResult: (String) -> Unit,
-        onError: (String) -> Unit
-    ) {
+    fun listenForCommand(context: Context, locale: String = "en-IN", onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
         mainHandler.post {
             localeTag = locale
             onPartialCallback = onPartial
             onCommandCallback = onResult
             onErrorCallback = onError
             ensureRecognizer(context)
-            mode = Mode.COMMAND_LISTENING
+            mode = "COMMAND"
             retryCount = 0
             cancelPending()
             recognizer?.cancel()
@@ -211,38 +163,34 @@ object MyraVoiceEngine {
             cancelPending()
             recognizer?.cancel()
             if (wakeEnabled) {
-                mode = Mode.WAKE_LISTENING
+                mode = "WAKE"
                 retryCount = 0
                 scheduleRestart(delayMs)
-            } else {
-                mode = Mode.STOPPED
-            }
+            } else mode = "IDLE"
         }
     }
 
-    fun pauseWakeOnly() {
+    private fun stopAndResumeWake(delayMs: Long) {
         mainHandler.post {
-            if (mode == Mode.WAKE_LISTENING) {
-                mode = Mode.PROCESSING
-                cancelPending()
-                recognizer?.cancel()
-            }
+            cancelPending()
+            recognizer?.cancel()
+            if (wakeEnabled) {
+                mode = "WAKE"
+                retryCount = 0
+                scheduleRestart(delayMs)
+            } else mode = "IDLE"
         }
     }
 
-    private fun startListeningInternal(ctx: Context, targetMode: Mode) {
+    private fun startListeningInternal(ctx: Context, targetMode: String) {
         val sr = recognizer ?: return
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, targetMode == Mode.COMMAND_LISTENING)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, targetMode == "COMMAND")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
-        try {
-            sr.startListening(intent)
-        } catch (_: Exception) {
-            scheduleRestart(800L)
-        }
+        try { sr.startListening(intent) } catch (_: Throwable) { scheduleRestart(800L) }
     }
 }

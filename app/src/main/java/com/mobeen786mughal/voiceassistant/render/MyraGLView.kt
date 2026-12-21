@@ -1,6 +1,7 @@
 package com.mobeen786mughal.voiceassistant.render
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.opengl.Matrix
 import android.os.Handler
@@ -9,18 +10,9 @@ import android.view.Choreographer
 import android.view.Surface
 import android.view.TextureView
 import android.widget.FrameLayout
-import com.google.android.filament.Camera
-import com.google.android.filament.Engine
-import com.google.android.filament.Filament
-import com.google.android.filament.IndirectLight
-import com.google.android.filament.Renderer
-import com.google.android.filament.Scene
-import com.google.android.filament.SwapChain
-import com.google.android.filament.View
-import com.google.android.filament.gltfio.AssetLoader
-import com.google.android.filament.gltfio.FilamentAsset
-import com.google.android.filament.gltfio.ResourceLoader
-import com.google.android.filament.gltfio.UbershaderProvider
+import android.widget.TextView
+import com.google.android.filament.*
+import com.google.android.filament.gltfio.*
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -31,6 +23,14 @@ class MyraGLView(context: Context) : FrameLayout(context) {
     private val textureView = TextureView(context).apply {
         isOpaque = false
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+    }
+    private val fallbackView = TextView(context).apply {
+        text = "Myra"
+        setTextColor(Color.WHITE)
+        textSize = 18f
+        gravity = android.view.Gravity.CENTER
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        visibility = GONE
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -65,6 +65,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
     @Volatile private var modelLoaded = false
     @Volatile private var attached = false
     @Volatile private var destroyed = false
+    @Volatile private var filamentFailed = false
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -85,16 +86,17 @@ class MyraGLView(context: Context) : FrameLayout(context) {
 
     init {
         addView(textureView)
+        addView(fallbackView)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 surfaceW = max(width, 1)
                 surfaceH = max(height, 1)
-                initEngine(surface)
+                if (!filamentFailed) initEngine(surface)
             }
             override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
                 surfaceW = max(width, 1)
                 surfaceH = max(height, 1)
-                updateCameraProjection()
+                if (!filamentFailed) updateCameraProjection()
             }
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                 releaseEngine()
@@ -112,7 +114,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
 
     fun onResumeView() {
         attached = true
-        if (!frameCallbackActive && !destroyed) {
+        if (!frameCallbackActive && !destroyed && !filamentFailed) {
             frameCallbackActive = true
             lastFrameNanos = 0L
             Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -126,12 +128,26 @@ class MyraGLView(context: Context) : FrameLayout(context) {
     }
 
     private fun initEngine(surfaceTexture: SurfaceTexture) {
-        try { Filament.init() } catch (_: Throwable) {}
+        try {
+            Filament.init()
+            System.loadLibrary("gltfio-jni")
+        } catch (e: Throwable) {
+            filamentFailed = true
+            showFallback()
+            return
+        }
 
-        val eng = Engine.create()
+        val eng = try { Engine.create() } catch (e: Throwable) { null }
+        if (eng == null) {
+            filamentFailed = true
+            showFallback()
+            return
+        }
         engine = eng
 
-        val rend = eng.createRenderer()
+        val rend = try { eng.createRenderer() } catch (e: Throwable) { null } ?: run {
+            filamentFailed = true; showFallback(); return
+        }
         renderer = rend
 
         val sc = eng.createScene()
@@ -163,15 +179,26 @@ class MyraGLView(context: Context) : FrameLayout(context) {
             sc.indirectLight = ibl
         } catch (_: Throwable) {}
 
-        val s = Surface(surfaceTexture)
-        nativeSurface = s
-        val swap = eng.createSwapChain(s)
-        swapChain = swap
+        try {
+            val s = Surface(surfaceTexture)
+            nativeSurface = s
+            val swap = eng.createSwapChain(s)
+            swapChain = swap
+        } catch (e: Throwable) {
+            filamentFailed = true
+            showFallback()
+            return
+        }
 
         updateCameraProjection()
         attached = true
 
-        val provider = UbershaderProvider(eng)
+        val provider = try { UbershaderProvider(eng) } catch (e: Throwable) { null }
+        if (provider == null) {
+            filamentFailed = true
+            showFallback()
+            return
+        }
         val al = AssetLoader(eng, provider, entityManager)
         assetLoader = al
         resourceLoader = ResourceLoader(eng)
@@ -183,6 +210,13 @@ class MyraGLView(context: Context) : FrameLayout(context) {
         }
 
         loadGlbModel(eng, al)
+    }
+
+    private fun showFallback() {
+        mainHandler.post {
+            textureView.visibility = GONE
+            fallbackView.visibility = VISIBLE
+        }
     }
 
     private fun updateCameraProjection() {
@@ -207,7 +241,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
                 direct.rewind()
 
                 mainHandler.post {
-                    if (destroyed) return@post
+                    if (destroyed || filamentFailed) return@post
                     try {
                         val loaded: FilamentAsset = al.createAsset(direct) ?: return@post
                         resourceLoader?.loadResources(loaded)
@@ -282,9 +316,7 @@ class MyraGLView(context: Context) : FrameLayout(context) {
                 val tm = engine?.transformManager
                 if (tm != null) {
                     val inst = tm.getInstance(currentAsset.root)
-                    if (inst != 0) {
-                        tm.setTransform(inst, modelM)
-                    }
+                    if (inst != 0) tm.setTransform(inst, modelM)
                 }
             } catch (_: Throwable) {}
         }
