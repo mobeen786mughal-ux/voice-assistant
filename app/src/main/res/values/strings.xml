@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Voice Assistant</string>
+    <string name="accessibility_service_label">Voice Assistant Control</string>
+    <string name="accessibility_service_description">
+        Allows Voice Assistant to perform taps, text entry and navigation on your behalf.
+    </string>
+</resources>
