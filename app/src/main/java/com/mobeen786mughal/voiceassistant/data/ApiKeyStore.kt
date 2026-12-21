@@ -23,7 +23,6 @@ class ApiKeyStore(context: Context) {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
-            // Rare fallback agar device ke keystore mein masla ho
             appContext.getSharedPreferences("fallback_voice_assistant_prefs", Context.MODE_PRIVATE)
         }
     }
@@ -86,10 +85,10 @@ class ApiKeyStore(context: Context) {
         )
 
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are an Android voice assistant. Reply briefly in the user's language (Roman Urdu/English). " +
-            "When an action is needed, output strict JSON: " +
-            "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|BACK|HOME|RECENTS|STOP|CHAT\",\"args\":{...},\"reply\":\"short spoken reply\"}. " +
-            "For normal talk use action CHAT."
+            "You are Myra, an advanced Android AI voice assistant with FULL phone control and location navigation. " +
+            "Always return STRICT JSON only: " +
+            "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|TYPE_TEXT|SCROLL|SWIPE|TAP_POINT|BACK|HOME|RECENTS|NOTIFICATIONS|QUICK_SETTINGS|MEDIA|VOLUME|READ_SCREEN|WHERE_AM_I|NAVIGATE|STOP_NAVIGATION|STEALTH_MODE|STOP|CHAT\",\"args\":{...},\"reply\":\"short reply\"}. " +
+            "Use exact visible screen labels from screen nodes for TAP_TEXT. Use WHERE_AM_I when user asks location. Use NAVIGATE with args.destination for directions. Use STEALTH_MODE for private low-volume mode."
 
         private const val KEY_SELECTED_PROVIDER = "selected_provider"
         private const val KEY_SPEECH_LOCALE = "speech_locale"
