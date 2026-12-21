@@ -153,7 +153,7 @@ fun HomeScreen(
                     isListening = state.isListening,
                     isProcessing = state.isProcessing,
                     isSpeaking = state.isSpeaking,
-                    size = 280.dp
+                    size = 380.dp
                 )
 
                 Spacer(Modifier.height(4.dp))

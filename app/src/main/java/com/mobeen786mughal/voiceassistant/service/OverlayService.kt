@@ -125,7 +125,8 @@ class OverlayService : Service() {
     private fun setupFloating3D() {
         if (container != null) return
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val sizePx = dp(156)
+        val widthPx = dp(230)
+        val heightPx = dp(310)
         val params = WindowManager.LayoutParams(
             sizePx, sizePx + dp(22),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
@@ -134,7 +135,7 @@ class OverlayService : Service() {
 
         val root = FrameLayout(this)
         val gl = MyraGLView(this).apply { onResumeView() }
-        root.addView(gl, FrameLayout.LayoutParams(sizePx, sizePx))
+        root.addView(gl, FrameLayout.LayoutParams(widthPx, heightPx))
 
         val badge = TextView(this).apply {
             text = "Myra"; textSize = 10f; setTextColor(0xFFE0F2FE.toInt()); gravity = Gravity.CENTER
