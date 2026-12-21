@@ -23,7 +23,7 @@ class GeminiProvider(
 
                 val body = JSONObject().apply {
                     put(
-                        "system_instruction",
+                        "systemInstruction",
                         JSONObject().put(
                             "parts",
                             JSONArray().put(JSONObject().put("text", systemPrompt))
