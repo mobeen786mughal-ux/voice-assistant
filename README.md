@@ -1,28 +1,31 @@
 # 🎙️ Voice Assistant (Android)
 
-An open-source, voice-controlled Android assistant with a **pluggable AI brain**.
-Bring your own API key — pick **Gemini**, **Groq**, **OpenAI**, or **Claude** — and control your phone with natural language.
+Open-source, voice-controlled Android assistant with a **pluggable AI brain**.
+Bring your own API key — **Gemini**, **Groq**, **OpenAI**, or **Claude** — and control your phone with natural language.
 
 ## ✨ Features
 
 - 🎤 Voice input via Android SpeechRecognizer
 - 🧠 Multi-provider AI brain (Gemini / Groq / OpenAI / Claude)
-- 🔐 API keys stored securely (EncryptedSharedPreferences)
-- ⚡ Action executor: open apps, calls, SMS, alarms, settings
+- 🔐 API keys stored with Android Keystore (AES-256-GCM)
+- ⚡ Real actions: open apps, calls, SMS, alarms, settings
+- ♿ AccessibilityService for UI automation
+- 🎈 Floating mic overlay
 - 🔊 TTS feedback
 - 📱 Kotlin + Jetpack Compose, min SDK 26
 
-## 🚀 Supported AI Providers
+## 🚀 Supported Providers
 
-| Provider | Latest Models | Get API Key |
+| Provider | Models | Key |
 |---|---|---|
-| **Gemini** | `gemini-4-argon`, `gemini-3.8-flash` | [AI Studio](https://aistudio.google.com/apikey) |
-| **Groq** | `openai/gpt-oss-120b`, `llama-3.3-70b-versatile` | [Groq Console](https://console.groq.com/keys) |
-| **OpenAI** | `gpt-6.3-astra`, `gpt-6.2-sol` | [OpenAI Platform](https://platform.openai.com/api-keys) |
-| **Claude** | `claude-opus-5-5`, `claude-sonnet-5-5` | [Anthropic Console](https://console.anthropic.com/settings/keys) |
+| Gemini | `gemini-2.5-pro`, `gemini-2.5-flash` | [AI Studio](https://aistudio.google.com/apikey) |
+| Groq | `llama-3.3-70b-versatile`, `llama-3.1-8b-instant` | [Groq Console](https://console.groq.com/keys) |
+| OpenAI | `gpt-4o`, `gpt-4o-mini` | [Platform](https://platform.openai.com/api-keys) |
+| Claude | `claude-sonnet-4-20250514`, `claude-3-5-haiku-20241022` | [Anthropic](https://console.anthropic.com/settings/keys) |
+
+> Model IDs update hote rehte hain — Settings mein list editable hai, latest model ID manually daal sakte ho.
 
 ## 🛠️ Setup
 
-1. Clone the repo:
-   ```bash
-   git clone https://github.com/mobeen786mughal-ux/voice-assistant.git
+```bash
+git clone https://github.com/mobeen786mughal-ux/voice-assistant.git
