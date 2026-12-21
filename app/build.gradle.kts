@@ -12,8 +12,8 @@ android {
         applicationId = "com.mobeen786mughal.voiceassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "3.3.0-Myra"
+        versionCode = 8
+        versionName = "3.5.0-Myra"
     }
 
     buildTypes {
@@ -55,9 +55,5 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-
-    implementation("com.google.android.filament:filament-android:1.51.6")
-    implementation("com.google.android.filament:gltfio-android:1.51.6")
-
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
