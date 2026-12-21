@@ -143,6 +143,16 @@ object MyraVoiceEngine {
         }
     }
 
+    fun pauseWakeOnly() {
+        mainHandler.post {
+            if (mode == "WAKE") {
+                mode = "PROCESSING"
+                cancelPending()
+                recognizer?.cancel()
+            }
+        }
+    }
+
     fun listenForCommand(context: Context, locale: String = "en-IN", onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
         mainHandler.post {
             localeTag = locale
