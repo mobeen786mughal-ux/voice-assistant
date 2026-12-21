@@ -5,7 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
@@ -28,13 +28,15 @@ class MainActivity : ComponentActivity() {
         Manifest.permission.CALL_PHONE,
         Manifest.permission.SEND_SMS,
         Manifest.permission.READ_CONTACTS,
-        Manifest.permission.CAMERA
+        Manifest.permission.CAMERA,
+        Manifest.permission.POST_NOTIFICATIONS
     )
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -63,12 +65,16 @@ class MainActivity : ComponentActivity() {
                                         IconButton(
                                             onClick = { navController.navigate("settings") }
                                         ) {
-                                            Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                            Icon(
+                                                Icons.Default.Settings,
+                                                contentDescription = "Settings"
+                                            )
                                         }
                                     }
                                 )
                             }
                         ) { padding ->
+                            Box(Modifier.padding(padding)) {
                                 HomeScreen(
                                     state = state,
                                     onMicClick = viewModel::startListening,
@@ -83,6 +89,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 )
+                            }
                         }
                     }
 
