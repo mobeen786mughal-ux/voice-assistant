@@ -30,6 +30,7 @@
     <application
         android:name=".VoiceAssistantApp"
         android:allowBackup="false"
+        android:hardwareAccelerated="true"
         android:icon="@drawable/myra_icon"
         android:label="@string/app_name"
         android:supportsRtl="true"

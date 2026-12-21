@@ -1,282 +1,350 @@
 package com.mobeen786mughal.voiceassistant.render
 
 import android.content.Context
-import android.opengl.GLES30
-import android.opengl.GLSurfaceView
+import android.graphics.PixelFormat
+import android.graphics.SurfaceTexture
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.view.Choreographer
+import android.view.TextureView
+import android.widget.FrameLayout
+import com.google.android.filament.Camera
+import com.google.android.filament.ClearOptions
+import com.google.android.filament.Engine
+import com.google.android.filament.Filament
+import com.google.android.filament.IndirectLight
+import com.google.android.filament.LightManager
+import com.google.android.filament.Renderer
+import com.google.android.filament.Scene
+import com.google.android.filament.SwapChain
+import com.google.android.filament.View
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.ResourceLoader
+import com.google.android.filament.gltfio.UbershaderProvider
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
-import java.nio.IntBuffer
 import java.util.concurrent.Executors
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
+import kotlin.math.max
+import kotlin.math.sin
 
-class MyraGLView(context: Context) : GLSurfaceView(context) {
+class MyraGLView(context: Context) : FrameLayout(context) {
 
-    private val renderer = MyraGLRenderer()
+    private val textureView = TextureView(context).apply {
+        isOpaque = false
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val loaderExecutor = Executors.newSingleThreadExecutor()
+
+    private var engine: Engine? = null
+    private var renderer: Renderer? = null
+    private var scene: Scene? = null
+    private var view: View? = null
+    private var camera: Camera? = null
+    private var swapChain: SwapChain? = null
+    private var assetLoader: AssetLoader? = null
+    private var resourceLoader: ResourceLoader? = null
+    private var asset: FilamentAsset? = null
+    private var indirectLight: IndirectLight? = null
+
+    private var modelCenterX = 0f
+    private var modelCenterY = 0f
+    private var modelCenterZ = 0f
+    private var modelScale = 1f
+
+    private var animTime = 0f
+    private var lastFrameNanos = 0L
+    private var frameCallbackActive = false
+    private var surfaceW = 1
+    private var surfaceH = 1
+
+    @Volatile private var listening = false
+    @Volatile private var processing = false
+    @Volatile private var speaking = false
+    @Volatile private var modelLoaded = false
+    @Volatile private var attached = false
+    @Volatile private var destroyed = false
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (destroyed || !attached) return
+            val now = System.nanoTime()
+            if (lastFrameNanos == 0L) lastFrameNanos = now
+            val dt = ((now - lastFrameNanos).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
+            lastFrameNanos = now
+            animTime += dt
+            drawFrame(frameTimeNanos)
+            if (!destroyed && attached) {
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                frameCallbackActive = false
+            }
+        }
+    }
 
     init {
-        setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 16, 0)
-        holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
-        setZOrderOnTop(true)
-        setRenderer(renderer)
-        renderMode = RENDERMODE_CONTINUOUSLY
-        loadModelAsync(context)
-    }
-
-    private fun loadModelAsync(context: Context) {
-        val appCtx = context.applicationContext
-        Executors.newSingleThreadExecutor().execute {
-            val mesh = MyraModelLoader.loadFromAssets(appCtx)
-            renderer.setMesh(mesh)
-        }
-    }
-
-    fun setVisualState(listening: Boolean, processing: Boolean, speaking: Boolean) {
-        renderer.listening = listening
-        renderer.processing = processing
-        renderer.speaking = speaking
-    }
-
-    class MyraGLRenderer : Renderer {
-        @Volatile var listening = false
-        @Volatile var processing = false
-        @Volatile var speaking = false
-
-        @Volatile private var pendingMesh: MyraMesh? = null
-        @Volatile private var meshReady = false
-
-        private var vboVerts = 0
-        private var vboNorms = 0
-        private var ibo = 0
-        private var indexCount = 0
-
-        private var program = 0
-        private var uMvp = 0
-        private var uTime = 0
-        private var uPulse = 0
-        private var uStateColor = 0
-        private var uMode = 0
-
-        private val projection = FloatArray(16)
-        private val viewMatrix = FloatArray(16)
-        private val modelMatrix = FloatArray(16)
-        private val mvp = FloatArray(16)
-
-        private var startTime = System.currentTimeMillis()
-
-        fun setMesh(mesh: MyraMesh) {
-            pendingMesh = mesh
-        }
-
-        override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-            GLES30.glClearColor(0f, 0f, 0f, 0f)
-            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-            GLES30.glEnable(GLES30.GL_BLEND)
-            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-            startTime = System.currentTimeMillis()
-            setupShader()
-        }
-
-        override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-            GLES30.glViewport(0, 0, width, height)
-            val ratio = width.toFloat() / height.coerceAtLeast(1).toFloat()
-            Matrix.perspectiveM(projection, 0, 40f, ratio, 0.1f, 100f)
-        }
-
-        override fun onDrawFrame(gl: GL10?) {
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
-
-            val mesh = pendingMesh
-            if (mesh != null && !meshReady) {
-                uploadMesh(mesh)
-                pendingMesh = null
-                meshReady = true
+        addView(textureView)
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                surfaceW = max(width, 1)
+                surfaceH = max(height, 1)
+                initEngine(surface)
             }
-            if (!meshReady) return
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                surfaceW = max(width, 1)
+                surfaceH = max(height, 1)
+                updateCameraProjection()
+            }
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                releaseEngine()
+                return true
+            }
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+        }
+    }
 
-            val timeSec = (System.currentTimeMillis() - startTime) / 1000f
+    fun setVisualState(isListening: Boolean, isProcessing: Boolean, isSpeaking: Boolean) {
+        listening = isListening
+        processing = isProcessing
+        speaking = isSpeaking
+    }
 
+    fun onResumeView() {
+        attached = true
+        if (!frameCallbackActive && !destroyed) {
+            frameCallbackActive = true
+            lastFrameNanos = 0L
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
+    fun onPauseView() {
+        attached = false
+        frameCallbackActive = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+    }
+
+    private fun initEngine(surface: SurfaceTexture) {
+        try {
+            Filament.init()
+        } catch (_: Throwable) {}
+
+        val eng = Engine.create()
+        engine = eng
+
+        val rend = eng.createRenderer()
+        renderer = rend
+
+        val sc = eng.createScene()
+        scene = sc
+
+        val v = eng.createView()
+        view = v
+        v.scene = sc
+        v.isPostProcessingEnabled = false
+
+        val co = ClearOptions()
+        co.clear = true
+        co.clearColor[0] = 0f
+        co.clearColor[1] = 0f
+        co.clearColor[2] = 0f
+        co.clearColor[3] = 0f
+        rend.clearOptions = co
+
+        val entityManager = eng.createEntityManager()
+        val camEntity = entityManager.create()
+        val cam = eng.createCamera(camEntity)
+        camera = cam
+        v.camera = cam
+
+        // Indirect ambient light so PBR textures look bright
+        try {
+            val sh = floatArrayOf(0.65f, 0.58f, 0.95f)
+            val ibl = IndirectLight.Builder()
+                .irradiance(1, sh)
+                .intensity(32000f)
+                .build(eng)
+            indirectLight = ibl
+            sc.indirectLight = ibl
+        } catch (_: Throwable) {}
+
+        // Key light
+        try {
+            val lm = eng.createLightManager()
+            val keyEnt = entityManager.create()
+            val keyLight = lm.createLight(keyEnt)
+            keyLight.setColor(1f, 0.96f, 1f)
+            keyLight.setIntensity(110000f)
+            keyLight.setDirection(-0.35f, -0.75f, -0.55f)
+            sc.addEntity(keyEnt)
+
+            val rimEnt = entityManager.create()
+            val rimLight = lm.createLight(rimEnt)
+            rimLight.setColor(0.65f, 0.45f, 1f)
+            rimLight.setIntensity(70000f)
+            rimLight.setDirection(0.6f, 0.2f, 0.8f)
+            sc.addEntity(rimEnt)
+        } catch (_: Throwable) {}
+
+        val swap = eng.createSwapChain(surface)
+        swapChain = swap
+        rend.swapChain = swap
+
+        updateCameraProjection()
+        attached = true
+
+        val provider = UbershaderProvider(eng)
+        val al = AssetLoader(eng, provider, entityManager)
+        assetLoader = al
+        resourceLoader = ResourceLoader(context.assets, eng)
+
+        if (!frameCallbackActive) {
+            frameCallbackActive = true
+            lastFrameNanos = 0L
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+
+        loadGlbModel(eng, al)
+    }
+
+    private fun updateCameraProjection() {
+        val cam = camera ?: return
+        val aspect = surfaceW.toFloat() / surfaceH.toFloat()
+        cam.setProjection(34.0, aspect.toDouble(), 0.1, 100.0, Camera.Fov.VERTICAL)
+        cam.lookAt(0.0, 0.15, 4.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+    }
+
+    private fun loadGlbModel(eng: Engine, al: AssetLoader) {
+        loaderExecutor.execute {
+            try {
+                val names = context.assets.list("")?.toList().orEmpty()
+                val target = when {
+                    "myra.glb" in names -> "myra.glb"
+                    else -> names.firstOrNull { it.endsWith(".glb", true) }
+                } ?: return@execute
+
+                val bytes = context.assets.open(target).use { it.readBytes() }
+                val direct = ByteBuffer.allocateDirect(bytes.size)
+                direct.put(bytes)
+                direct.rewind()
+
+                mainHandler.post {
+                    if (destroyed) return@post
+                    try {
+                        val loaded = al.createAsset(direct)
+                        val rl = resourceLoader
+                        if (rl != null) {
+                            rl.loadResources(loaded)
+                        }
+                        val bb = loaded.boundingBox
+                        val cx = (bb.center[0])
+                        val cy = (bb.center[1])
+                        val cz = (bb.center[2])
+                        val hx = bb.halfExtent[0]
+                        val hy = bb.halfExtent[1]
+                        val hz = bb.halfExtent[2]
+                        val maxHalf = max(hx, max(hy, hz)).coerceAtLeast(0.01f)
+                        val scale = 0.92f / maxHalf
+
+                        modelCenterX = cx
+                        modelCenterY = cy
+                        modelCenterZ = cz
+                        modelScale = scale
+
+                        scene?.addEntities(loaded.entities)
+                        asset = loaded
+                        modelLoaded = true
+                    } catch (_: Throwable) {
+                        modelLoaded = false
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun drawFrame(frameTimeNanos: Long) {
+        val rend = renderer ?: return
+        val swap = swapChain ?: return
+        val v = view ?: return
+        val sc = scene ?: return
+
+        val currentAsset = asset
+        if (modelLoaded && currentAsset != null) {
             val pulse = when {
-                listening -> 1.06f + 0.04f * kotlin.math.sin(timeSec * 6f)
-                processing -> 1.03f + 0.03f * kotlin.math.sin(timeSec * 9f)
-                speaking -> 1.04f + 0.05f * kotlin.math.sin(timeSec * 12f)
-                else -> 1.0f + 0.02f * kotlin.math.sin(timeSec * 2.2f)
+                listening -> 1.06f + 0.04f * sin(animTime * 6f)
+                processing -> 1.03f + 0.03f * sin(animTime * 9f)
+                speaking -> 1.05f + 0.04f * sin(animTime * 11f)
+                else -> 1.0f + 0.015f * sin(animTime * 2.0f)
             }
-
-            Matrix.setLookAtM(viewMatrix, 0, 0f, 0f, 4.6f, 0f, 0f, 0f, 0f, 1f, 0f)
-            Matrix.setIdentityM(modelMatrix, 0)
-
-            // Breathe / Scale pulse
-            Matrix.scaleM(modelMatrix, 0, pulse, pulse, pulse)
-
-            // Idle tilt + continuous rotation
-            Matrix.rotateM(modelMatrix, 0, -8f + 4f * kotlin.math.sin(timeSec * 0.9f), 1f, 0f, 0f)
             val rotSpeed = when {
-                processing -> 95f
-                listening -> 48f
-                speaking -> 68f
-                else -> 22f
+                processing -> 85f
+                listening -> 42f
+                speaking -> 62f
+                else -> 20f
             }
-            Matrix.rotateM(modelMatrix, 0, (timeSec * rotSpeed) % 360f, 0f, 1f, 0f)
 
-            Matrix.multiplyMM(mvp, 0, viewMatrix, 0, modelMatrix, 0)
-            Matrix.multiplyMM(mvp, 0, projection, 0, mvp, 0)
+            val rotM = FloatArray(16)
+            val transM = FloatArray(16)
+            val scaleM = FloatArray(16)
+            val tmpM = FloatArray(16)
+            val modelM = FloatArray(16)
 
-            GLES30.glUseProgram(program)
-            GLES30.glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            GLES30.glUniform1f(uTime, timeSec)
-            GLES30.glUniform1f(uPulse, pulse)
-            GLES30.glUniform1i(uMode, when {
-                listening -> 1
-                processing -> 2
-                speaking -> 3
-                else -> 0
-            })
+            Matrix.setIdentityM(rotM, 0)
+            Matrix.rotateM(rotM, 0, (animTime * rotSpeed) % 360f, 0f, 1f, 0f)
+            Matrix.rotateM(rotM, 0, -4f + 2f * sin(animTime * 0.9f), 1f, 0f, 0f)
 
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboVerts)
-            val posLoc = GLES30.glGetAttribLocation(program, "aPos")
-            GLES30.glEnableVertexAttribArray(posLoc)
-            GLES30.glVertexAttribPointer(posLoc, 3, GLES30.GL_FLOAT, false, 0, 0)
+            Matrix.setIdentityM(transM, 0)
+            Matrix.translateM(transM, 0, -modelCenterX, -modelCenterY, -modelCenterZ)
 
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboNorms)
-            val normLoc = GLES30.glGetAttribLocation(program, "aNorm")
-            GLES30.glEnableVertexAttribArray(normLoc)
-            GLES30.glVertexAttribPointer(normLoc, 3, GLES30.GL_FLOAT, false, 0, 0)
+            val s = modelScale * pulse
+            Matrix.setIdentityM(scaleM, 0)
+            Matrix.scaleM(scaleM, 0, s, s, s)
 
-            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_INT, 0)
+            Matrix.multiplyMM(tmpM, 0, transM, 0, scaleM, 0)
+            Matrix.multiplyMM(modelM, 0, rotM, 0, tmpM, 0)
 
-            GLES30.glDisableVertexAttribArray(posLoc)
-            GLES30.glDisableVertexAttribArray(normLoc)
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
-            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
+            try {
+                engTransform(engine)?.setTransform(currentAsset.root, modelM)
+            } catch (_: Throwable) {}
         }
 
-        private fun uploadMesh(mesh: MyraMesh) {
-            val vBuf = FloatBuffer.allocate(mesh.vertices.size)
-            vBuf.put(mesh.vertices).position(0)
-            val nBuf = FloatBuffer.allocate(mesh.normals.size)
-            nBuf.put(mesh.normals).position(0)
-            val iBuf = IntBuffer.allocate(mesh.indices.size)
-            iBuf.put(mesh.indices).position(0)
+        try {
+            if (rend.beginFrame(swap, frameTimeNanos)) {
+                rend.render(v)
+                rend.endFrame()
+            }
+        } catch (_: Throwable) {}
+    }
 
-            val vao = IntArray(1)
-            GLES30.glGenVertexArrays(1, vao, 0)
-            GLES30.glBindVertexArray(vao[0])
+    private fun engTransform(eng: Engine?) = eng?.transformManager
 
-            val buffers = IntArray(2)
-            GLES30.glGenBuffers(2, buffers, 0)
-            vboVerts = buffers[0]
-            vboNorms = buffers[1]
+    private fun releaseEngine() {
+        attached = false
+        frameCallbackActive = false
+        try { Choreographer.getInstance().removeFrameCallback(frameCallback) } catch (_: Throwable) {}
+        try { asset?.let { assetLoader?.destroyAsset(it) } } catch (_: Throwable) {}
+        asset = null
+        modelLoaded = false
+        try { indirectLight?.let { engine?.destroyIndirectLight(it) } } catch (_: Throwable) {}
+        indirectLight = null
+        try { swapChain?.let { engine?.destroySwapChain(it) } } catch (_: Throwable) {}
+        swapChain = null
+        try { renderer?.let { engine?.destroyRenderer(it) } } catch (_: Throwable) {}
+        renderer = null
+        try { view?.let { engine?.destroyView(it) } } catch (_: Throwable) {}
+        view = null
+        try { scene?.let { engine?.destroyScene(it) } } catch (_: Throwable) {}
+        scene = null
+        try { engine?.destroy() } catch (_: Throwable) {}
+        engine = null
+    }
 
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboVerts)
-            GLES30.glBufferData(
-                GLES30.GL_ARRAY_BUFFER,
-                mesh.vertices.size * 4,
-                vBuf,
-                GLES30.GL_STATIC_DRAW
-            )
-
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboNorms)
-            GLES30.glBufferData(
-                GLES30.GL_ARRAY_BUFFER,
-                mesh.normals.size * 4,
-                nBuf,
-                GLES30.GL_STATIC_DRAW
-            )
-
-            GLES30.glGenBuffers(1, buffers, 0)
-            ibo = buffers[0]
-            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
-            GLES30.glBufferData(
-                GLES30.GL_ELEMENT_ARRAY_BUFFER,
-                mesh.indices.size * 4,
-                iBuf,
-                GLES30.GL_STATIC_DRAW
-            )
-            indexCount = mesh.indices.size
-
-            GLES30.glBindVertexArray(0)
-        }
-
-        private fun setupShader() {
-            val vs = """
-                #version 300 es
-                layout(location = 0) in vec3 aPos;
-                layout(location = 1) in vec3 aNorm;
-                uniform mat4 uMvp;
-                out vec3 vNorm;
-                out vec3 vPos;
-                void main() {
-                    vPos = aPos;
-                    vNorm = aNorm;
-                    gl_Position = uMvp * vec4(aPos, 1.0);
-                }
-            """.trimIndent()
-
-            val fs = """
-                #version 300 es
-                precision mediump float;
-                in vec3 vNorm;
-                in vec3 vPos;
-                uniform float uTime;
-                uniform float uPulse;
-                uniform int uMode;
-                out vec4 outColor;
-                void main() {
-                    vec3 n = normalize(vNorm);
-                    vec3 lightDir = normalize(vec3(0.5, 0.8, 1.0));
-                    float diff = max(dot(n, lightDir), 0.0);
-                    float rim = pow(1.0 - abs(n.z), 2.2);
-                    float wave = 0.5 + 0.5 * sin(vPos.y * 7.0 - uTime * 5.0);
-
-                    vec3 baseA = vec3(0.56, 0.36, 0.98); // Myra Purple #8B5CF6
-                    vec3 baseB = vec3(0.22, 0.74, 0.97); // Cosmic Cyan #38BDF8
-                    vec3 modeTint = baseA;
-
-                    if (uMode == 1) modeTint = vec3(0.25, 0.80, 1.0);
-                    if (uMode == 2) modeTint = vec3(0.95, 0.65, 1.0);
-                    if (uMode == 3) modeTint = vec3(0.70, 0.45, 1.0);
-
-                    vec3 color = mix(baseA, baseB, 0.35 + 0.35 * n.y + 0.15 * wave);
-                    color = mix(color, modeTint, 0.55);
-                    color += vec3(0.9, 0.95, 1.0) * diff * 0.42;
-                    color += vec3(0.75, 0.45, 1.0) * rim * 0.85 * uPulse;
-
-                    float alpha = 0.96;
-                    outColor = vec4(color, alpha);
-                }
-            """.trimIndent()
-
-            val vShader = compile(GLES30.GL_VERTEX_SHADER, vs)
-            val fShader = compile(GLES30.GL_FRAGMENT_SHADER, fs)
-
-            program = GLES30.glCreateProgram()
-            GLES30.glAttachShader(program, vShader)
-            GLES30.glAttachShader(program, fShader)
-
-            // Bind attribute locations explicitly before link
-            GLES30.glBindAttribLocation(program, 0, "aPos")
-            GLES30.glBindAttribLocation(program, 1, "aNorm")
-            GLES30.glLinkProgram(program)
-
-            uMvp = GLES30.glGetUniformLocation(program, "uMvp")
-            uTime = GLES30.glGetUniformLocation(program, "uTime")
-            uPulse = GLES30.glGetUniformLocation(program, "uPulse")
-            uMode = GLES30.glGetUniformLocation(program, "uMode")
-
-            GLES30.glDeleteShader(vShader)
-            GLES30.glDeleteShader(fShader)
-        }
-
-        private fun compile(type: Int, src: String): Int {
-            val shader = GLES30.glCreateShader(type)
-            GLES30.glShaderSource(shader, src)
-            GLES30.glCompileShader(shader)
-            return shader
-        }
+    override fun onDetachedFromWindow() {
+        destroyed = true
+        releaseEngine()
+        loaderExecutor.shutdownNow()
+        super.onDetachedFromWindow()
     }
 }

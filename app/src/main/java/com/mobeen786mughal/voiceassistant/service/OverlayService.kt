@@ -1,6 +1,5 @@
 package com.mobeen786mughal.voiceassistant.service
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,7 +7,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
@@ -22,7 +20,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.mobeen786mughal.voiceassistant.MainActivity
 import com.mobeen786mughal.voiceassistant.VoiceAssistantApp
 import com.mobeen786mughal.voiceassistant.actions.ActionExecutor
@@ -32,8 +29,7 @@ import com.mobeen786mughal.voiceassistant.brain.ProviderRouter
 import com.mobeen786mughal.voiceassistant.data.ApiKeyStore
 import com.mobeen786mughal.voiceassistant.location.LocationEngine
 import com.mobeen786mughal.voiceassistant.render.MyraGLView
-import com.mobeen786mughal.voiceassistant.speech.SpeechRecognizerManager
-import com.mobeen786mughal.voiceassistant.speech.WakeWordManager
+import com.mobeen786mughal.voiceassistant.speech.MyraVoiceEngine
 import com.mobeen786mughal.voiceassistant.tts.TtsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,12 +49,10 @@ class OverlayService : Service() {
     private lateinit var executor: ActionExecutor
     private lateinit var tts: TtsManager
     private lateinit var locationEngine: LocationEngine
-    private lateinit var wakeManager: WakeWordManager
 
     private val parser = CommandParser()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var speechManager: SpeechRecognizerManager? = null
     private var listening = false
     private var processing = false
     private var stealth = false
@@ -79,13 +73,6 @@ class OverlayService : Service() {
                 tts.speak(guidance, stealth = stealth)
             }
         }
-
-        wakeManager = WakeWordManager(this, store.speechLocale) { cmd ->
-            if (cmd.isBlank()) {
-                tts.speak("Haan bolo", stealth = stealth)
-                startOneShotListening()
-            } else handleUtterance(cmd)
-        }
         createChannel()
     }
 
@@ -97,7 +84,14 @@ class OverlayService : Service() {
             return START_NOT_STICKY
         }
         setupFloating3D()
-        wakeManager.start()
+        MyraVoiceEngine.enableWakeWord(this, store.speechLocale) { cmd ->
+            if (cmd.isBlank()) {
+                tts.speak("Haan bolo", stealth = stealth)
+                startOneShotListening()
+            } else {
+                handleUtterance(cmd)
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -124,24 +118,22 @@ class OverlayService : Service() {
     }
 
     private fun openOverlayPermissionSettings() {
-        try {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (_: Exception) {}
+        try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupFloating3D() {
         if (container != null) return
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val sizePx = dp(136)
+        val sizePx = dp(156)
         val params = WindowManager.LayoutParams(
             sizePx, sizePx + dp(22),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(16); y = dp(160) }
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(150) }
 
         val root = FrameLayout(this)
-        val gl = MyraGLView(this)
+        val gl = MyraGLView(this).apply { onResumeView() }
         root.addView(gl, FrameLayout.LayoutParams(sizePx, sizePx))
 
         val badge = TextView(this).apply {
@@ -189,28 +181,50 @@ class OverlayService : Service() {
 
     private fun toggleListening() {
         if (processing) return
-        if (listening) { speechManager?.stopListening(); listening = false; updateVisual(false, false); wakeManager.resume(); return }
+        if (listening) {
+            listening = false
+            updateVisual(false, false)
+            MyraVoiceEngine.stopCommandListeningAndResumeWake(400L)
+            return
+        }
         startOneShotListening()
     }
 
     private fun startOneShotListening() {
         if (processing) return
-        wakeManager.pause()
-        speechManager?.destroy()
-        speechManager = SpeechRecognizerManager(
-            context = this, localeTag = store.speechLocale, onPartial = {},
-            onResult = { text -> listening = false; updateVisual(false, true); handleUtterance(text) },
-            onError = { err -> listening = false; updateVisual(false, false); wakeManager.resume(); if (!stealth) Toast.makeText(this, err, Toast.LENGTH_SHORT).show() }
+        listening = true
+        updateVisual(true, false)
+        MyraVoiceEngine.listenForCommand(
+            context = this,
+            locale = store.speechLocale,
+            onPartial = {},
+            onResult = { text ->
+                listening = false
+                updateVisual(false, true)
+                handleUtterance(text)
+            },
+            onError = { err ->
+                listening = false
+                updateVisual(false, false)
+                if (!stealth) Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                MyraVoiceEngine.stopCommandListeningAndResumeWake(600L)
+            }
         )
-        listening = true; updateVisual(true, false); speechManager?.startListening()
     }
 
     private fun handleUtterance(text: String) {
         processing = true
+        updateVisual(false, true)
         val clean = text.trim()
-        if (clean.isEmpty()) { processing = false; updateVisual(false, false); wakeManager.resume(); return }
+        if (clean.isEmpty()) {
+            processing = false
+            updateVisual(false, false)
+            MyraVoiceEngine.stopCommandListeningAndResumeWake(500L)
+            return
+        }
         if (clean.lowercase().contains("kahan") && (clean.lowercase().contains("hoon") || clean.lowercase().contains("pouncha") || clean.lowercase().contains("where am i"))) {
-            locationEngine.getWhereAmI { reply -> finishWithReply(reply) }; return
+            locationEngine.getWhereAmI { reply -> finishWithReply(reply) }
+            return
         }
         val local = parser.parse(clean)
         if (local != null) {
@@ -222,26 +236,39 @@ class OverlayService : Service() {
             }
             return
         }
-        if (!store.isProviderConfigured(store.selectedProvider)) { finishWithReply("API key set nahi hai. Settings mein key daalo."); return }
+        if (!store.isProviderConfigured(store.selectedProvider)) {
+            finishWithReply("API key set nahi hai. Settings mein key daalo.")
+            return
+        }
         scope.launch {
             val screenCtx = AccessibilityBridge.getScreenContext()
             val prompt = "User command: $clean\nCurrent screen: $screenCtx\nReply strictly in JSON."
             val result = router.complete(prompt)
-            if (!result.success || result.text.isNullOrBlank()) { finishWithReply(result.error ?: "AI response nahi mila"); return@launch }
+            if (!result.success || result.text.isNullOrBlank()) {
+                finishWithReply(result.error ?: "AI response nahi mila")
+                return@launch
+            }
             val parsed = parser.parseLlmJsonOrText(result.text)
             finishWithReply(if (parsed != null) executor.execute(parsed) else result.text)
         }
     }
 
     private fun finishWithReply(reply: String) {
-        processing = false; listening = false; updateVisual(false, false); showSubtleBadge(reply)
+        processing = false
+        listening = false
+        updateVisual(false, false)
+        showSubtleBadge(reply)
         if (store.autoSpeak) tts.speak(reply, stealth = stealth)
-        scope.launch { kotlinx.coroutines.delay(1000); wakeManager.resume() }
+        scope.launch {
+            kotlinx.coroutines.delay(900)
+            MyraVoiceEngine.stopCommandListeningAndResumeWake(500L)
+        }
     }
 
     override fun onDestroy() {
-        wakeManager.stop(); speechManager?.destroy(); locationEngine.stopNavigation()
-        glView?.onPause()
+        MyraVoiceEngine.disableWakeWord()
+        locationEngine.stopNavigation()
+        glView?.onPauseView()
         container?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
         container = null; glView = null; tts.shutdown(); scope.cancel()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
