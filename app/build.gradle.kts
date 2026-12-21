@@ -12,8 +12,8 @@ android {
         applicationId = "com.mobeen786mughal.voiceassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0.0-Myra"
+        versionCode = 4
+        versionName = "3.1.0-Myra"
     }
 
     buildTypes {

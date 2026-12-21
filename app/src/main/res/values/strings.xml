@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">Myra</string>
     <string name="accessibility_service_label">Myra Full Phone Control</string>
-    <string name="accessibility_service_description">Myra uses Accessibility to read screen, tap, type, scroll, swipe and control apps.</string>
+    <string name="accessibility_service_description">Myra uses Accessibility to control apps, taps, typing, scrolling and navigation.</string>
 </resources>
