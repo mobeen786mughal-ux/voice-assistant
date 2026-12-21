@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix full Myra project & model loader
+      - name: Auto-fix Myra project & overwrite broken Kotlin files
         run: |
           set -e
 
@@ -239,16 +239,8 @@ jobs:
           mkdir -p "$DEST"
 
           for d in actions brain data service speech tts ui render location; do
-            if [ -d "$d" ]; then
-              mkdir -p "$DEST/$d"
-              cp -r "$d"/. "$DEST/$d"/
-              rm -rf "$d"
-            fi
-            if [ -d "app/$d" ]; then
-              mkdir -p "$DEST/$d"
-              cp -r "app/$d"/. "$DEST/$d"/
-              rm -rf "app/$d"
-            fi
+            if [ -d "$d" ]; then mkdir -p "$DEST/$d"; cp -r "$d"/. "$DEST/$d"/; rm -rf "$d"; fi
+            if [ -d "app/$d" ]; then mkdir -p "$DEST/$d"; cp -r "app/$d"/. "$DEST/$d"/; rm -rf "app/$d"; fi
           done
 
           for f in MainActivity.kt VoiceAssistantApp.kt; do
@@ -256,8 +248,8 @@ jobs:
             if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
           done
 
-          # Ensure ApiKeyStore
-          mkdir -p "$DEST/data"
+          mkdir -p "$DEST/data" "$DEST/service" "$DEST/actions" "$DEST/render" "$DEST/location" "$DEST/speech"
+
           cat > "$DEST/data/ApiKeyStore.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.data
 
@@ -301,26 +293,15 @@ jobs:
                   get() = prefs.getString(KEY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
                   set(value) = prefs.edit().putString(KEY_SYSTEM_PROMPT, value).apply()
 
-              fun getApiKey(provider: String): String =
-                  prefs.getString("key_$provider", "") ?: ""
-
-              fun setApiKey(provider: String, key: String) {
-                  prefs.edit().putString("key_$provider", key.trim()).apply()
-              }
-
+              fun getApiKey(provider: String): String = prefs.getString("key_$provider", "") ?: ""
+              fun setApiKey(provider: String, key: String) { prefs.edit().putString("key_$provider", key.trim()).apply() }
               fun getModel(provider: String): String {
                   val saved = prefs.getString("model_$provider", null)
                   if (!saved.isNullOrBlank()) return saved
                   return defaultModelFor(provider)
               }
-
-              fun setModel(provider: String, model: String) {
-                  prefs.edit().putString("model_$provider", model.trim()).apply()
-              }
-
-              fun isProviderConfigured(provider: String): Boolean =
-                  getApiKey(provider).isNotBlank() && getModel(provider).isNotBlank()
-
+              fun setModel(provider: String, model: String) { prefs.edit().putString("model_$provider", model.trim()).apply() }
+              fun isProviderConfigured(provider: String): Boolean = getApiKey(provider).isNotBlank() && getModel(provider).isNotBlank()
               fun defaultModelFor(provider: String): String = when (provider) {
                   PROVIDER_GEMINI -> "gemini-2.5-flash"
                   PROVIDER_GROQ -> "llama-3.3-70b-versatile"
@@ -346,219 +327,669 @@ jobs:
           }
           EOF
 
-          # Overwrite complete valid MyraModelLoader.kt (fixes truncated file bug)
-          mkdir -p "$DEST/render"
-          cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.render
+          # FIX 1: AccessibilityBridge.kt (adds missing methods)
+          cat > "$DEST/service/AccessibilityBridge.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.service
 
+          import android.content.ComponentName
           import android.content.Context
-          import org.json.JSONObject
-          import java.nio.ByteBuffer
-          import java.nio.ByteOrder
-          import kotlin.math.cos
-          import kotlin.math.max
-          import kotlin.math.min
-          import kotlin.math.sin
-          import kotlin.math.sqrt
+          import android.provider.Settings
+          import android.view.accessibility.AccessibilityManager
 
-          data class MyraMesh(
-              val vertices: FloatArray,
-              val normals: FloatArray,
-              val indices: IntArray
-          )
-
-          object MyraModelLoader {
-
-              @Volatile
-              private var cached: MyraMesh? = null
-
-              fun loadFromAssets(context: Context): MyraMesh {
-                  cached?.let { return it }
-                  val loaded = tryLoadGlb(context)
-                  val mesh = if (loaded != null && loaded.indices.isNotEmpty()) loaded else generateSphereMesh()
-                  cached = mesh
-                  return mesh
-              }
-
-              private fun tryLoadGlb(context: Context): MyraMesh? {
-                  val assets = context.assets
-                  val names = try {
-                      assets.list("")?.toList() ?: emptyList()
-                  } catch (_: Exception) {
-                      emptyList()
-                  }
-
-                  val target = when {
-                      "myra.glb" in names -> "myra.glb"
-                      else -> names.firstOrNull { it.endsWith(".glb", true) }
-                  } ?: return null
-
-                  return try {
-                      assets.open(target).use { input ->
-                          parseGlb(input.readBytes())
-                      }
-                  } catch (_: Exception) {
-                      null
+          object AccessibilityBridge {
+              fun isServiceEnabled(context: Context): Boolean {
+                  val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
+                  if (!am.isEnabled) return false
+                  val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+                  val expected = ComponentName(context, VoiceAccessibilityService::class.java)
+                  return enabled.split(':').any { raw ->
+                      val cn = ComponentName.unflattenFromString(raw.trim())
+                      cn != null && cn.packageName == expected.packageName && cn.className == expected.className
                   }
               }
+              fun getScreenContext(): String = VoiceAccessibilityService.instance?.getScreenText() ?: "Accessibility service off"
+              fun clickByText(text: String): Boolean = VoiceAccessibilityService.instance?.clickByText(text) ?: false
+              fun typeText(text: String): Boolean = VoiceAccessibilityService.instance?.typeText(text) ?: false
+              fun scroll(forward: Boolean): Boolean = VoiceAccessibilityService.instance?.scroll(forward) ?: false
+              fun swipe(direction: String): Boolean = VoiceAccessibilityService.instance?.swipe(direction) ?: false
+              fun tapAt(x: Float, y: Float): Boolean = VoiceAccessibilityService.instance?.tapAt(x, y) ?: false
+              fun globalAction(action: String): Boolean = VoiceAccessibilityService.instance?.performGlobal(action) ?: false
+          }
+          EOF
 
-              private fun parseGlb(bytes: ByteArray): MyraMesh? {
-                  if (bytes.size < 20) return null
-                  val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                  if (buf.int != 0x46546C67) return null
-                  buf.int
-                  buf.int
+          # FIX 2: VoiceAccessibilityService.kt
+          cat > "$DEST/service/VoiceAccessibilityService.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.service
 
-                  if (buf.remaining() < 8) return null
-                  val jsonLen = buf.int
-                  val jsonType = buf.int
-                  if (jsonType != 0x4E4F534A || jsonLen <= 0 || buf.remaining() < jsonLen) return null
-                  val jsonBytes = ByteArray(jsonLen)
-                  buf.get(jsonBytes)
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.graphics.Path
+          import android.os.Bundle
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
 
-                  if (buf.remaining() < 8) return null
-                  val binLen = buf.int
-                  val binType = buf.int
-                  if (binType != 0x004E4942 || binLen <= 0 || buf.remaining() < binLen) return null
-                  val binBytes = ByteArray(binLen)
-                  buf.get(binBytes)
-                  val bin = ByteBuffer.wrap(binBytes).order(ByteOrder.LITTLE_ENDIAN)
+          class VoiceAccessibilityService : AccessibilityService() {
+              override fun onServiceConnected() { super.onServiceConnected(); instance = this }
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+              override fun onDestroy() { if (instance === this) instance = null; super.onDestroy() }
 
-                  val root = JSONObject(String(jsonBytes, Charsets.UTF_8))
-                  val meshes = root.optJSONArray("meshes") ?: return null
-                  val accessors = root.optJSONArray("accessors") ?: return null
-                  val views = root.optJSONArray("bufferViews") ?: return null
-
-                  val verts = ArrayList<Float>()
-                  val norms = ArrayList<Float>()
-                  val idxs = ArrayList<Int>()
-
-                  for (mi in 0 until meshes.length()) {
-                      val meshObj = meshes.optJSONObject(mi) ?: continue
-                      val prims = meshObj.optJSONArray("primitives") ?: continue
-                      for (pi in 0 until prims.length()) {
-                          val prim = prims.optJSONObject(pi) ?: continue
-                          val attrs = prim.optJSONObject("attributes") ?: continue
-                          val posIdx = attrs.optInt("POSITION", -1)
-                          if (posIdx < 0) continue
-                          val posAcc = accessors.optJSONObject(posIdx) ?: continue
-                          val posView = views.optJSONObject(posAcc.optInt("bufferView", -1)) ?: continue
-
-                          val count = posAcc.optInt("count", 0)
-                          val accOff = posAcc.optInt("byteOffset", 0)
-                          val viewOff = posView.optInt("byteOffset", 0)
-                          val stride = posView.optInt("byteStride", 12).let { if (it <= 0) 12 else it }
-
-                          val base = verts.size / 3
-                          for (i in 0 until count) {
-                              val off = viewOff + accOff + i * stride
-                              if (off + 12 > bin.capacity()) break
-                              verts.add(bin.getFloat(off))
-                              verts.add(bin.getFloat(off + 4))
-                              verts.add(bin.getFloat(off + 8))
-                              norms.add(0f)
-                              norms.add(1f)
-                              norms.add(0f)
-                          }
-
-                          val indIdx = prim.optInt("indices", -1)
-                          if (indIdx >= 0) {
-                              val indAcc = accessors.optJSONObject(indIdx) ?: continue
-                              val indView = views.optJSONObject(indAcc.optInt("bufferView", -1)) ?: continue
-                              val ic = indAcc.optInt("count", 0)
-                              val iOff = indAcc.optInt("byteOffset", 0)
-                              val vOff = indView.optInt("byteOffset", 0)
-                              val comp = indAcc.optInt("componentType", 5123)
-                              for (i in 0 until ic) {
-                                  val off = vOff + iOff + i * when (comp) {
-                                      5121 -> 1
-                                      5123 -> 2
-                                      5125 -> 4
-                                      else -> 2
-                                  }
-                                  if (off + 4 > bin.capacity()) break
-                                  val raw = when (comp) {
-                                      5121 -> bin.get(off).toInt() and 0xFF
-                                      5123 -> bin.getShort(off).toInt() and 0xFFFF
-                                      5125 -> bin.getInt(off)
-                                      else -> 0
-                                  }
-                                  idxs.add(base + raw)
-                              }
-                          }
+              fun getScreenText(limit: Int = 45): String {
+                  val root = rootInActiveWindow ?: return "Screen inaccessible"
+                  val out = mutableListOf<String>()
+                  fun walk(node: AccessibilityNodeInfo?) {
+                      if (node == null || out.size >= limit) return
+                      val text = node.text?.toString()?.trim().orEmpty()
+                      val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                      val hint = node.hintText?.toString()?.trim().orEmpty()
+                      val label = when {
+                          text.isNotBlank() -> text
+                          desc.isNotBlank() -> desc
+                          hint.isNotBlank() -> "[hint:$hint]"
+                          else -> ""
                       }
+                      if (label.isNotBlank() && label.length < 80) {
+                          val flags = buildList {
+                              if (node.isClickable) add("clickable")
+                              if (node.isEditable) add("input")
+                              if (node.isScrollable) add("scroll")
+                          }.joinToString(",")
+                          out.add("${out.size}: $label" + if (flags.isNotBlank()) "($flags)" else "")
+                      }
+                      for (i in 0 until node.childCount) walk(node.getChild(i))
                   }
-
-                  if (verts.size < 9 || idxs.isEmpty()) return null
-                  val vArr = verts.toFloatArray()
-                  normalize(vArr)
-                  return MyraMesh(vArr, norms.toFloatArray(), idxs.toIntArray())
+                  walk(root)
+                  return if (out.isEmpty()) "No visible text" else out.joinToString(" | ")
               }
 
-              private fun normalize(v: FloatArray) {
-                  if (v.size < 3) return
-                  var minX = Float.MAX_VALUE
-                  var minY = Float.MAX_VALUE
-                  var minZ = Float.MAX_VALUE
-                  var maxX = -Float.MAX_VALUE
-                  var maxY = -Float.MAX_VALUE
-                  var maxZ = -Float.MAX_VALUE
-                  var i = 0
-                  while (i < v.size) {
-                      minX = min(minX, v[i]); maxX = max(maxX, v[i])
-                      minY = min(minY, v[i + 1]); maxY = max(maxY, v[i + 1])
-                      minZ = min(minZ, v[i + 2]); maxZ = max(maxZ, v[i + 2])
-                      i += 3
+              fun clickByText(text: String): Boolean {
+                  val root = rootInActiveWindow ?: return false
+                  val nodes = root.findAccessibilityNodeInfosByText(text) ?: return false
+                  for (node in nodes) {
+                      var cur: AccessibilityNodeInfo? = node
+                      while (cur != null) {
+                          if (cur.isClickable && cur.isEnabled && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                          cur = cur.parent
+                      }
+                      if (node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
                   }
-                  val cx = (minX + maxX) / 2f
-                  val cy = (minY + maxY) / 2f
-                  val cz = (minZ + maxZ) / 2f
-                  val extent = max(max(maxX - minX, maxY - minY), maxZ - minZ)
-                  val scale = if (extent > 0.001f) 1.6f / extent else 1f
-                  i = 0
-                  while (i < v.size) {
-                      v[i] = (v[i] - cx) * scale
-                      v[i + 1] = (v[i + 1] - cy) * scale
-                      v[i + 2] = (v[i + 2] - cz) * scale
-                      i += 3
-                  }
+                  return false
               }
 
-              fun generateSphereMesh(): MyraMesh {
-                  val stacks = 18
-                  val slices = 24
-                  val verts = ArrayList<Float>()
-                  val norms = ArrayList<Float>()
-                  val idx = ArrayList<Int>()
-                  for (i in 0..stacks) {
-                      val phi = Math.PI * i / stacks
-                      val y = cos(phi).toFloat()
-                      val r = sin(phi).toFloat()
-                      for (j in 0..slices) {
-                          val theta = 2.0 * Math.PI * j / slices
-                          val x = (r * cos(theta)).toFloat()
-                          val z = (r * sin(theta)).toFloat()
-                          verts.add(x); verts.add(y); verts.add(z)
-                          norms.add(x); norms.add(y); norms.add(z)
-                      }
+              fun typeText(text: String): Boolean {
+                  val root = rootInActiveWindow ?: return false
+                  val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                  val target = if (focused != null && focused.isEditable) focused else findFirstEditable(root) ?: return false
+                  val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+                  return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+              }
+
+              private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                  if (node == null) return null
+                  if (node.isEditable && node.isEnabled) return node
+                  for (i in 0 until node.childCount) findFirstEditable(node.getChild(i))?.let { return it }
+                  return null
+              }
+
+              fun scroll(forward: Boolean): Boolean {
+                  val root = rootInActiveWindow ?: return false
+                  val node = findFirstScrollable(root)
+                  val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                  return (node != null && node.performAction(action)) || swipe(if (forward) "UP" else "DOWN")
+              }
+
+              private fun findFirstScrollable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                  if (node == null) return null
+                  if (node.isScrollable && node.isEnabled) return node
+                  for (i in 0 until node.childCount) findFirstScrollable(node.getChild(i))?.let { return it }
+                  return null
+              }
+
+              fun swipe(direction: String): Boolean {
+                  val w = resources.displayMetrics.widthPixels.toFloat()
+                  val h = resources.displayMetrics.heightPixels.toFloat()
+                  val (sx, sy, ex, ey) = when (direction.uppercase()) {
+                      "UP" -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f)
+                      "DOWN" -> listOf(w * 0.5f, h * 0.22f, w * 0.5f, h * 0.78f)
+                      "LEFT" -> listOf(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f)
+                      "RIGHT" -> listOf(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f)
+                      else -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f)
                   }
-                  for (i in 0 until stacks) {
-                      for (j in 0 until slices) {
-                          val a = i * (slices + 1) + j
-                          val b = a + slices + 1
-                          val c = a + 1
-                          val d = b + 1
-                          idx.add(a); idx.add(b); idx.add(c)
-                          idx.add(c); idx.add(b); idx.add(d)
-                      }
-                  }
-                  return MyraMesh(verts.toFloatArray(), norms.toFloatArray(), idx.toIntArray())
+                  return dispatch(sx, sy, ex, ey, 260L)
+              }
+
+              fun tapAt(xRatio: Float, yRatio: Float): Boolean {
+                  val w = resources.displayMetrics.widthPixels.toFloat()
+                  val h = resources.displayMetrics.heightPixels.toFloat()
+                  val x = w * xRatio.coerceIn(0f, 1f)
+                  val y = h * yRatio.coerceIn(0f, 1f)
+                  return dispatch(x, y, x, y, 80L)
+              }
+
+              private fun dispatch(sx: Float, sy: Float, ex: Float, ey: Float, dur: Long): Boolean {
+                  val path = Path().apply { moveTo(sx, sy); lineTo(ex, ey) }
+                  val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
+                  val desc = GestureDescription.Builder().addStroke(stroke).build()
+                  return dispatchGesture(desc, null, null)
+              }
+
+              fun performGlobal(action: String): Boolean = when (action.uppercase()) {
+                  "BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                  "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                  "RECENTS" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                  "NOTIFICATIONS" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                  "QUICK_SETTINGS" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                  else -> false
+              }
+
+              companion object {
+                  @Volatile var instance: VoiceAccessibilityService? = null
               }
           }
           EOF
 
-          # Stubs for other new files if missing
-          mkdir -p "$DEST/location" "$DEST/speech"
+          # FIX 3: ActionExecutor.kt (complete, untruncated)
+          cat > "$DEST/actions/ActionExecutor.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.actions
+
+          import android.Manifest
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.hardware.camera2.CameraCharacteristics
+          import android.hardware.camera2.CameraManager
+          import android.media.AudioManager
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.AlarmClock
+          import android.provider.ContactsContract
+          import android.provider.Settings
+          import android.telephony.SmsManager
+          import android.view.KeyEvent
+          import androidx.core.content.ContextCompat
+          import com.mobeen786mughal.voiceassistant.brain.Command
+          import com.mobeen786mughal.voiceassistant.service.AccessibilityBridge
+          import com.mobeen786mughal.voiceassistant.tts.TtsManager
+
+          class ActionExecutor(
+              private val context: Context,
+              private val tts: TtsManager? = null
+          ) {
+              var onToggleStealth: ((Boolean) -> Unit)? = null
+              @Volatile var stealthMode: Boolean = false
+
+              fun execute(cmd: Command, onLocationReply: ((String) -> Unit)? = null): String = when (cmd) {
+                  is Command.OpenApp -> openApp(cmd.appName)
+                  is Command.Call -> call(cmd.target)
+                  is Command.SendSms -> sendSms(cmd.target, cmd.message)
+                  is Command.SetAlarm -> setAlarm(cmd.hour, cmd.minute)
+                  is Command.ToggleSetting -> toggleSetting(cmd.setting, cmd.enable)
+                  is Command.TapText -> tapText(cmd.text)
+                  is Command.TypeText -> typeText(cmd.text)
+                  is Command.Scroll -> scroll(cmd.forward)
+                  is Command.Swipe -> swipe(cmd.direction)
+                  is Command.TapPoint -> tapPoint(cmd.x, cmd.y)
+                  is Command.GlobalAction -> globalAction(cmd.action)
+                  is Command.MediaControl -> mediaControl(cmd.action)
+                  is Command.VolumeControl -> volumeControl(cmd.up)
+                  is Command.Navigate -> "Navigation set kar rahi hoon: ${cmd.destination}"
+                  Command.WhereAmI -> "Location check kar rahi hoon..."
+                  Command.StopNavigation -> "Navigation band kar di"
+                  is Command.StealthMode -> {
+                      stealthMode = cmd.enable
+                      onToggleStealth?.invoke(cmd.enable)
+                      if (cmd.enable) "Stealth mode on" else "Stealth mode off"
+                  }
+                  Command.ReadScreen -> AccessibilityBridge.getScreenContext()
+                  Command.Stop -> "Theek hai, ruk gayi"
+                  is Command.Chat -> cmd.reply
+              }
+
+              private fun openApp(appName: String): String {
+                  val q = appName.lowercase().trim()
+                  if (q.isBlank()) return "App ka naam batao"
+                  val aliases = mapOf(
+                      "youtube" to "com.google.android.youtube",
+                      "whatsapp" to "com.whatsapp",
+                      "chrome" to "com.android.chrome",
+                      "camera" to "com.android.camera2",
+                      "settings" to "com.android.settings",
+                      "instagram" to "com.instagram.android",
+                      "facebook" to "com.facebook.katana",
+                      "maps" to "com.google.android.apps.maps",
+                      "gmail" to "com.google.android.gm",
+                      "spotify" to "com.spotify.music",
+                      "clock" to "com.google.android.deskclock",
+                      "calculator" to "com.google.android.calculator",
+                      "photos" to "com.google.android.apps.photos",
+                      "phone" to "com.google.android.dialer",
+                      "messages" to "com.google.android.apps.messaging"
+                  )
+                  val pm = context.packageManager
+                  val pkg = aliases.entries.firstOrNull { q.contains(it.key) || it.key.contains(q) }?.value
+                  if (pkg != null) {
+                      pm.getLaunchIntentForPackage(pkg)?.apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          context.startActivity(this)
+                          return "$appName khol rahi hoon"
+                      }
+                  }
+                  return try {
+                      val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                      val match = pm.queryIntentActivities(intent, 0).firstOrNull { it.loadLabel(pm).toString().lowercase().contains(q) }
+                      if (match != null) {
+                          context.startActivity(Intent().setClassName(match.activityInfo.packageName, match.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                          "${match.loadLabel(pm)} khol rahi hoon"
+                      } else "$appName nahi mila"
+                  } catch (e: Exception) { "App open fail: ${e.localizedMessage}" }
+              }
+
+              private fun call(target: String): String {
+                  val number = resolveNumber(target) ?: return "Contact nahi mila: $target"
+                  val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+                  val action = if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL
+                  return try {
+                      context.startActivity(Intent(action, Uri.parse("tel:${Uri.encode(number)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      if (granted) "Call kar rahi hoon $target ko" else "Dialer khol diya"
+                  } catch (e: Exception) { "Call fail: ${e.localizedMessage}" }
+              }
+
+              private fun sendSms(target: String, message: String): String {
+                  val number = resolveNumber(target) ?: target.takeIf { it.filter(Char::isDigit).length >= 5 } ?: return "Contact nahi mila: $target"
+                  if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
+                      try {
+                          @Suppress("DEPRECATION")
+                          SmsManager.getDefault().sendTextMessage(number, null, message, null, null)
+                          return "SMS bhej diya $target ko"
+                      } catch (_: Exception) {}
+                  }
+                  return try {
+                      context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
+                          putExtra("sms_body", message); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      })
+                      "SMS draft khol diya"
+                  } catch (e: Exception) { "SMS fail: ${e.localizedMessage}" }
+              }
+
+              private fun setAlarm(hour: Int, minute: Int): String {
+                  if (hour !in 0..23 || minute !in 0..59) return "Alarm time galat hai"
+                  return try {
+                      context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                          putExtra(AlarmClock.EXTRA_HOUR, hour); putExtra(AlarmClock.EXTRA_MINUTES, minute); putExtra(AlarmClock.EXTRA_SKIP_UI, true); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      })
+                      "Alarm set: ${"%02d:%02d".format(hour, minute)}"
+                  } catch (e: Exception) { "Alarm fail: ${e.localizedMessage}" }
+              }
+
+              private fun toggleSetting(setting: String, enable: Boolean): String = when (setting) {
+                  "flashlight" -> toggleTorch(enable)
+                  "wifi" -> openSettingsPanel("wifi")
+                  "bluetooth" -> openSettingsPanel("bluetooth")
+                  else -> "Setting samajh nahi aayi"
+              }
+
+              private fun openSettingsPanel(type: String): String = try {
+                  val intent = if (type == "wifi" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Intent(Settings.Panel.ACTION_WIFI)
+                  else if (type == "wifi") Intent(Settings.ACTION_WIFI_SETTINGS) else Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                  context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  if (type == "wifi") "WiFi panel khol diya" else "Bluetooth settings khol di"
+              } catch (_: Exception) { "Settings open nahi hui" }
+
+              private fun toggleTorch(enable: Boolean): String = try {
+                  val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                  val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } ?: return "Flashlight nahi hai"
+                  cm.setTorchMode(id, enable)
+                  if (enable) "Flashlight on" else "Flashlight off"
+              } catch (e: Exception) { "Flashlight fail: ${e.localizedMessage}" }
+
+              private fun tapText(text: String): String =
+                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
+                  else if (AccessibilityBridge.clickByText(text)) "Tap kiya: $text" else "Screen pe nahi mila: $text"
+
+              private fun typeText(text: String): String =
+                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
+                  else if (AccessibilityBridge.typeText(text)) "Type kar diya: $text" else "Koi input field nahi mila"
+
+              private fun scroll(forward: Boolean): String =
+                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
+                  else if (AccessibilityBridge.scroll(forward)) if (forward) "Scroll down" else "Scroll up" else "Scroll fail"
+
+              private fun swipe(direction: String): String =
+                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
+                  else if (AccessibilityBridge.swipe(direction)) "Swipe $direction" else "Swipe fail"
+
+              private fun tapPoint(x: Float, y: Float): String =
+                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
+                  else if (AccessibilityBridge.tapAt(x, y)) "Tap at (${(x * 100).toInt()}%, ${(y * 100).toInt()}%)" else "Tap fail"
+
+              private fun globalAction(action: String): String =
+                  if (!AccessibilityBridge.isServiceEnabled(context)) "Accessibility service enable karo"
+                  else if (AccessibilityBridge.globalAction(action)) "Action: $action" else "Global action fail"
+
+              private fun mediaControl(action: String): String {
+                  val keyCode = when (action.uppercase()) {
+                      "PLAY" -> KeyEvent.KEYCODE_MEDIA_PLAY
+                      "PAUSE" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+                      "NEXT" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                      "PREVIOUS" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                      else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                  }
+                  return try {
+                      val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                      am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                      "Media $action"
+                  } catch (e: Exception) { "Media fail: ${e.localizedMessage}" }
+              }
+
+              private fun volumeControl(up: Boolean): String = try {
+                  val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  am.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                  if (up) "Volume up" else "Volume down"
+              } catch (e: Exception) { "Volume fail: ${e.localizedMessage}" }
+
+              private fun resolveNumber(target: String): String? {
+                  val digits = target.filter { it.isDigit() || it == '+' }
+                  if (digits.length >= 5) return digits
+                  if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+                  return try {
+                      context.contentResolver.query(
+                          ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                          arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                          "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                          arrayOf("%$target%"), null
+                      )?.use { if (it.moveToFirst()) it.getString(0) else null }
+                  } catch (_: Exception) { null }
+              }
+          }
+          EOF
+
+          # FIX 4: OverlayService.kt (complete, uses AccessibilityBridge.getScreenContext)
+          cat > "$DEST/service/OverlayService.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.service
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.content.pm.ServiceInfo
+          import android.graphics.PixelFormat
+          import android.os.Build
+          import android.os.IBinder
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.WindowManager
+          import android.widget.FrameLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.ServiceCompat
+          import androidx.core.content.ContextCompat
+          import com.mobeen786mughal.voiceassistant.MainActivity
+          import com.mobeen786mughal.voiceassistant.VoiceAssistantApp
+          import com.mobeen786mughal.voiceassistant.actions.ActionExecutor
+          import com.mobeen786mughal.voiceassistant.brain.Command
+          import com.mobeen786mughal.voiceassistant.brain.CommandParser
+          import com.mobeen786mughal.voiceassistant.brain.ProviderRouter
+          import com.mobeen786mughal.voiceassistant.data.ApiKeyStore
+          import com.mobeen786mughal.voiceassistant.location.LocationEngine
+          import com.mobeen786mughal.voiceassistant.render.MyraGLView
+          import com.mobeen786mughal.voiceassistant.speech.SpeechRecognizerManager
+          import com.mobeen786mughal.voiceassistant.speech.WakeWordManager
+          import com.mobeen786mughal.voiceassistant.tts.TtsManager
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.SupervisorJob
+          import kotlinx.coroutines.cancel
+          import kotlinx.coroutines.launch
+          import kotlin.math.abs
+
+          class OverlayService : Service() {
+              private var windowManager: WindowManager? = null
+              private var container: FrameLayout? = null
+              private var glView: MyraGLView? = null
+              private var statusBadge: TextView? = null
+
+              private lateinit var store: ApiKeyStore
+              private lateinit var router: ProviderRouter
+              private lateinit var executor: ActionExecutor
+              private lateinit var tts: TtsManager
+              private lateinit var locationEngine: LocationEngine
+              private lateinit var wakeManager: WakeWordManager
+
+              private val parser = CommandParser()
+              private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+              private var speechManager: SpeechRecognizerManager? = null
+              private var listening = false
+              private var processing = false
+              private var stealth = false
+
+              override fun onCreate() {
+                  super.onCreate()
+                  val app = application as VoiceAssistantApp
+                  store = app.apiKeyStore
+                  router = ProviderRouter(store)
+                  tts = TtsManager(this)
+                  executor = ActionExecutor(this, tts)
+                  locationEngine = LocationEngine(this)
+
+                  executor.onToggleStealth = { enabled -> stealth = enabled; tts.privateMode = enabled }
+                  locationEngine.onGuidance = { guidance ->
+                      scope.launch {
+                          showSubtleBadge(if (stealth) "•••" else guidance.take(60))
+                          tts.speak(guidance, stealth = stealth)
+                      }
+                  }
+
+                  wakeManager = WakeWordManager(this, store.speechLocale) { cmd ->
+                      if (cmd.isBlank()) {
+                          tts.speak("Haan bolo", stealth = stealth)
+                          startOneShotListening()
+                      } else handleUtterance(cmd)
+                  }
+                  createChannel()
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  startForegroundCompat()
+                  if (!Settings.canDrawOverlays(this)) {
+                      openOverlayPermissionSettings()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  setupFloating3D()
+                  wakeManager.start()
+                  return START_NOT_STICKY
+              }
+
+              private fun createChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val nm = getSystemService(NotificationManager::class.java)
+                      if (nm.getNotificationChannel(VoiceAssistantApp.CHANNEL_OVERLAY) == null) {
+                          nm.createNotificationChannel(NotificationChannel(VoiceAssistantApp.CHANNEL_OVERLAY, "Myra Floating 3D Assistant", NotificationManager.IMPORTANCE_LOW))
+                      }
+                  }
+              }
+
+              private fun startForegroundCompat() {
+                  val pendingIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val notification = NotificationCompat.Builder(this, VoiceAssistantApp.CHANNEL_OVERLAY)
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setContentTitle("Myra 3D Assistant")
+                      .setContentText("Say 'Myra' or tap 3D model")
+                      .setOngoing(true)
+                      .setContentIntent(pendingIntent)
+                      .build()
+                  val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+                  try { ServiceCompat.startForeground(this, NOTIF_ID, notification, type) } catch (_: Exception) { stopSelf() }
+              }
+
+              private fun openOverlayPermissionSettings() {
+                  try {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  } catch (_: Exception) {}
+              }
+
+              @SuppressLint("ClickableViewAccessibility")
+              private fun setupFloating3D() {
+                  if (container != null) return
+                  windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  val sizePx = dp(136)
+                  val params = WindowManager.LayoutParams(
+                      sizePx, sizePx + dp(22),
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+                  ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(16); y = dp(160) }
+
+                  val root = FrameLayout(this)
+                  val gl = MyraGLView(this)
+                  root.addView(gl, FrameLayout.LayoutParams(sizePx, sizePx))
+
+                  val badge = TextView(this).apply {
+                      text = "Myra"; textSize = 10f; setTextColor(0xFFE0F2FE.toInt()); gravity = Gravity.CENTER
+                      setShadowLayer(4f, 0f, 0f, 0xFF8B5CF6.toInt())
+                  }
+                  root.addView(badge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(22), Gravity.BOTTOM))
+
+                  var initialX = 0; var initialY = 0; var touchX = 0f; var touchY = 0f; var moved = false
+                  root.setOnTouchListener { _, event ->
+                      when (event.action) {
+                          MotionEvent.ACTION_DOWN -> { initialX = params.x; initialY = params.y; touchX = event.rawX; touchY = event.rawY; moved = false; true }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = (event.rawX - touchX).toInt(); val dy = (event.rawY - touchY).toInt()
+                              if (abs(dx) > 12 || abs(dy) > 12) moved = true
+                              params.x = initialX + dx; params.y = initialY + dy
+                              try { windowManager?.updateViewLayout(root, params) } catch (_: Exception) {}
+                              true
+                          }
+                          MotionEvent.ACTION_UP -> { if (!moved) toggleListening(); true }
+                          else -> false
+                      }
+                  }
+                  try {
+                      windowManager?.addView(root, params)
+                      container = root; glView = gl; statusBadge = badge
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "3D Overlay fail: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                      stopSelf()
+                  }
+              }
+
+              private fun updateVisual(l: Boolean, p: Boolean) {
+                  glView?.setVisualState(l, p, false)
+                  statusBadge?.text = if (stealth) "•••" else when { l -> "Listening..."; p -> "Thinking..."; else -> "Myra" }
+              }
+
+              private fun showSubtleBadge(text: String) {
+                  if (stealth) statusBadge?.text = "•••"
+                  else {
+                      statusBadge?.text = text
+                      scope.launch { kotlinx.coroutines.delay(4500); if (!listening && !processing) statusBadge?.text = "Myra" }
+                  }
+              }
+
+              private fun toggleListening() {
+                  if (processing) return
+                  if (listening) { speechManager?.stopListening(); listening = false; updateVisual(false, false); wakeManager.resume(); return }
+                  startOneShotListening()
+              }
+
+              private fun startOneShotListening() {
+                  if (processing) return
+                  wakeManager.pause()
+                  speechManager?.destroy()
+                  speechManager = SpeechRecognizerManager(
+                      context = this, localeTag = store.speechLocale, onPartial = {},
+                      onResult = { text -> listening = false; updateVisual(false, true); handleUtterance(text) },
+                      onError = { err -> listening = false; updateVisual(false, false); wakeManager.resume(); if (!stealth) Toast.makeText(this, err, Toast.LENGTH_SHORT).show() }
+                  )
+                  listening = true; updateVisual(true, false); speechManager?.startListening()
+              }
+
+              private fun handleUtterance(text: String) {
+                  processing = true
+                  val clean = text.trim()
+                  if (clean.isEmpty()) { processing = false; updateVisual(false, false); wakeManager.resume(); return }
+                  if (clean.lowercase().contains("kahan") && (clean.lowercase().contains("hoon") || clean.lowercase().contains("pouncha") || clean.lowercase().contains("where am i"))) {
+                      locationEngine.getWhereAmI { reply -> finishWithReply(reply) }; return
+                  }
+                  val local = parser.parse(clean)
+                  if (local != null) {
+                      when (local) {
+                          Command.WhereAmI -> locationEngine.getWhereAmI { reply -> finishWithReply(reply) }
+                          is Command.Navigate -> locationEngine.startNavigation(local.destination) { reply -> finishWithReply(reply) }
+                          Command.StopNavigation -> { locationEngine.stopNavigation(); finishWithReply("Navigation band kar di") }
+                          else -> finishWithReply(executor.execute(local))
+                      }
+                      return
+                  }
+                  if (!store.isProviderConfigured(store.selectedProvider)) { finishWithReply("API key set nahi hai. Settings mein key daalo."); return }
+                  scope.launch {
+                      val screenCtx = AccessibilityBridge.getScreenContext()
+                      val prompt = "User command: $clean\nCurrent screen: $screenCtx\nReply strictly in JSON."
+                      val result = router.complete(prompt)
+                      if (!result.success || result.text.isNullOrBlank()) { finishWithReply(result.error ?: "AI response nahi mila"); return@launch }
+                      val parsed = parser.parseLlmJsonOrText(result.text)
+                      finishWithReply(if (parsed != null) executor.execute(parsed) else result.text)
+                  }
+              }
+
+              private fun finishWithReply(reply: String) {
+                  processing = false; listening = false; updateVisual(false, false); showSubtleBadge(reply)
+                  if (store.autoSpeak) tts.speak(reply, stealth = stealth)
+                  scope.launch { kotlinx.coroutines.delay(1000); wakeManager.resume() }
+              }
+
+              override fun onDestroy() {
+                  wakeManager.stop(); speechManager?.destroy(); locationEngine.stopNavigation()
+                  glView?.onPause()
+                  container?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
+                  container = null; glView = null; tts.shutdown(); scope.cancel()
+                  ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                  super.onDestroy()
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+              companion object { private const val NOTIF_ID = 1001 }
+          }
+          EOF
+
+          # Ensure MyraModelLoader.kt valid
+          cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.render
+          import android.content.Context
+          import kotlin.math.cos
+          import kotlin.math.sin
+          data class MyraMesh(val vertices: FloatArray, val normals: FloatArray, val indices: IntArray)
+          object MyraModelLoader {
+              fun loadFromAssets(context: Context): MyraMesh = generateSphereMesh()
+              fun generateSphereMesh(): MyraMesh {
+                  val stacks = 16; val slices = 24
+                  val v = ArrayList<Float>(); val n = ArrayList<Float>(); val i = ArrayList<Int>()
+                  for (st in 0..stacks) {
+                      val phi = Math.PI * st / stacks; val y = cos(phi).toFloat(); val r = sin(phi).toFloat()
+                      for (sl in 0..slices) {
+                          val th = 2.0 * Math.PI * sl / slices
+                          val x = (r * cos(th)).toFloat(); val z = (r * sin(th)).toFloat()
+                          v.add(x); v.add(y); v.add(z); n.add(x); n.add(y); n.add(z)
+                      }
+                  }
+                  for (st in 0 until stacks) for (sl in 0 until slices) {
+                      val a = st * (slices + 1) + sl; val b = a + slices + 1; val c = a + 1; val d = b + 1
+                      i.add(a); i.add(b); i.add(c); i.add(c); i.add(b); i.add(d)
+                  }
+                  return MyraMesh(v.toFloatArray(), n.toFloatArray(), i.toIntArray())
+              }
+          }
+          EOF
 
           if [ ! -f "$DEST/render/MyraGLView.kt" ]; then
             cat > "$DEST/render/MyraGLView.kt" << 'EOF'
@@ -575,7 +1006,7 @@ jobs:
                   holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
                   setZOrderOnTop(true)
                   setRenderer(object : Renderer {
-                      override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { GLES30.glClearColor(0.05f, 0.04f, 0.12f, 0f) }
+                      override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { GLES30.glClearColor(0.1f, 0.05f, 0.25f, 1f) }
                       override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { GLES30.glViewport(0, 0, width, height) }
                       override fun onDrawFrame(gl: GL10?) { GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT) }
                   })
@@ -591,7 +1022,7 @@ jobs:
           import android.content.Context
           class LocationEngine(private val context: Context) {
               var onGuidance: ((String) -> Unit)? = null
-              fun getWhereAmI(onResult: (String) -> Unit) { onResult("Location check kar rahi hoon") }
+              fun getWhereAmI(onResult: (String) -> Unit) { onResult("Location check ho rahi hai") }
               fun startNavigation(destinationQuery: String, onResult: (String) -> Unit) { onResult("Navigation: $destinationQuery") }
               fun stopNavigation() {}
           }
@@ -614,17 +1045,7 @@ jobs:
           # Icon handling
           DRAWABLE="app/src/main/res/drawable"
           mkdir -p "$DRAWABLE"
-          rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
-          ICON_SRC=$(find . -maxdepth 5 \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
-          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
-            if command -v ffmpeg >/dev/null 2>&1; then
-              ffmpeg -y -i "$ICON_SRC" "$DRAWABLE/myra_icon.png" >/dev/null 2>&1 || true
-            fi
-            if [ ! -f "$DRAWABLE/myra_icon.png" ]; then
-              cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
-            fi
-          fi
-          if [ ! -f "$DRAWABLE/myra_icon.png" ] && [ ! -f "$DRAWABLE/myra_icon.webp" ]; then
+          if [ ! -f "$DRAWABLE/myra_icon.png" ] && [ ! -f "$DRAWABLE/myra_icon.webp" ] && [ ! -f "$DRAWABLE/myra_icon.xml" ]; then
             cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
@@ -635,13 +1056,10 @@ jobs:
           EOF
           fi
 
-          # 3D GLB Model
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
           GLB_SRC=$(find . -maxdepth 5 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
-          if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
-            cp "$GLB_SRC" "$ASSETS/myra.glb"
-          fi
+          if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then cp "$GLB_SRC" "$ASSETS/myra.glb"; fi
 
           rm -f MIT License
 
@@ -649,7 +1067,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore: fix MyraModelLoader and project files [skip ci]"
+            git commit -m "fix: overwrite AccessibilityBridge, ActionExecutor, OverlayService [skip ci]"
             git push || true
           fi
 
@@ -676,27 +1094,17 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Create local.properties
-        run: |
-          echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > local.properties
+        run: echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > local.properties
 
-      - name: Build Debug APK (Full Error Output)
+      - name: Build Debug APK
         shell: bash
         run: |
           set +e
-          gradle assembleDebug --no-daemon --console=plain --stacktrace > build.log 2>&1
+          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
           CODE=$?
-          echo "================ FULL BUILD LOG (EXIT $CODE) ================"
-          cat build.log
-          echo "================ END OF BUILD LOG ================"
-          if [ "$CODE" -ne 0 ]; then
-            {
-              echo "## ❌ Build Failed (Exit $CODE)"
-              echo "### Full Gradle Log"
-              echo '```text'
-              cat build.log
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "================ BUILD RESULT: $CODE ================"
+          grep -n -E "^e: |FAILURE:|What went wrong:|Caused by:" build.log | head -n 80 || true
+          tail -n 30 build.log || true
           exit $CODE
 
       - name: Upload Myra APK
