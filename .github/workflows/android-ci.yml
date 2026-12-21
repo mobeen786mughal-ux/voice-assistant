@@ -18,16 +18,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fix MyraGLView.kt (Filament 1.51.6 API)
+      - name: Apply Crash-Proof Fixes (Filament + Voice Engine)
         run: |
           set -e
-          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant/render"
-          mkdir -p "$DEST"
+          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
+          mkdir -p "$DEST/render" "$DEST/speech"
 
-          cat > "$DEST/MyraGLView.kt" << 'EOF'
+          # 1) Crash-proof MyraGLView with JNI load + fallback
+          cat > "$DEST/render/MyraGLView.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.render
 
           import android.content.Context
+          import android.graphics.Color
           import android.graphics.SurfaceTexture
           import android.opengl.Matrix
           import android.os.Handler
@@ -36,18 +38,9 @@ jobs:
           import android.view.Surface
           import android.view.TextureView
           import android.widget.FrameLayout
-          import com.google.android.filament.Camera
-          import com.google.android.filament.Engine
-          import com.google.android.filament.Filament
-          import com.google.android.filament.IndirectLight
-          import com.google.android.filament.Renderer
-          import com.google.android.filament.Scene
-          import com.google.android.filament.SwapChain
-          import com.google.android.filament.View
-          import com.google.android.filament.gltfio.AssetLoader
-          import com.google.android.filament.gltfio.FilamentAsset
-          import com.google.android.filament.gltfio.ResourceLoader
-          import com.google.android.filament.gltfio.UbershaderProvider
+          import android.widget.TextView
+          import com.google.android.filament.*
+          import com.google.android.filament.gltfio.*
           import java.nio.ByteBuffer
           import java.util.concurrent.Executors
           import kotlin.math.max
@@ -58,6 +51,14 @@ jobs:
               private val textureView = TextureView(context).apply {
                   isOpaque = false
                   layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+              }
+              private val fallbackView = TextView(context).apply {
+                  text = "Myra"
+                  setTextColor(Color.WHITE)
+                  textSize = 18f
+                  gravity = android.view.Gravity.CENTER
+                  layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+                  visibility = GONE
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
@@ -92,6 +93,7 @@ jobs:
               @Volatile private var modelLoaded = false
               @Volatile private var attached = false
               @Volatile private var destroyed = false
+              @Volatile private var filamentFailed = false
 
               private val frameCallback = object : Choreographer.FrameCallback {
                   override fun doFrame(frameTimeNanos: Long) {
@@ -112,16 +114,17 @@ jobs:
 
               init {
                   addView(textureView)
+                  addView(fallbackView)
                   textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                       override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                           surfaceW = max(width, 1)
                           surfaceH = max(height, 1)
-                          initEngine(surface)
+                          if (!filamentFailed) initEngine(surface)
                       }
                       override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
                           surfaceW = max(width, 1)
                           surfaceH = max(height, 1)
-                          updateCameraProjection()
+                          if (!filamentFailed) updateCameraProjection()
                       }
                       override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                           releaseEngine()
@@ -139,7 +142,7 @@ jobs:
 
               fun onResumeView() {
                   attached = true
-                  if (!frameCallbackActive && !destroyed) {
+                  if (!frameCallbackActive && !destroyed && !filamentFailed) {
                       frameCallbackActive = true
                       lastFrameNanos = 0L
                       Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -153,12 +156,26 @@ jobs:
               }
 
               private fun initEngine(surfaceTexture: SurfaceTexture) {
-                  try { Filament.init() } catch (_: Throwable) {}
+                  try {
+                      Filament.init()
+                      System.loadLibrary("gltfio-jni")
+                  } catch (e: Throwable) {
+                      filamentFailed = true
+                      showFallback()
+                      return
+                  }
 
-                  val eng = Engine.create()
+                  val eng = try { Engine.create() } catch (e: Throwable) { null }
+                  if (eng == null) {
+                      filamentFailed = true
+                      showFallback()
+                      return
+                  }
                   engine = eng
 
-                  val rend = eng.createRenderer()
+                  val rend = try { eng.createRenderer() } catch (e: Throwable) { null } ?: run {
+                      filamentFailed = true; showFallback(); return
+                  }
                   renderer = rend
 
                   val sc = eng.createScene()
@@ -190,15 +207,26 @@ jobs:
                       sc.indirectLight = ibl
                   } catch (_: Throwable) {}
 
-                  val s = Surface(surfaceTexture)
-                  nativeSurface = s
-                  val swap = eng.createSwapChain(s)
-                  swapChain = swap
+                  try {
+                      val s = Surface(surfaceTexture)
+                      nativeSurface = s
+                      val swap = eng.createSwapChain(s)
+                      swapChain = swap
+                  } catch (e: Throwable) {
+                      filamentFailed = true
+                      showFallback()
+                      return
+                  }
 
                   updateCameraProjection()
                   attached = true
 
-                  val provider = UbershaderProvider(eng)
+                  val provider = try { UbershaderProvider(eng) } catch (e: Throwable) { null }
+                  if (provider == null) {
+                      filamentFailed = true
+                      showFallback()
+                      return
+                  }
                   val al = AssetLoader(eng, provider, entityManager)
                   assetLoader = al
                   resourceLoader = ResourceLoader(eng)
@@ -210,6 +238,13 @@ jobs:
                   }
 
                   loadGlbModel(eng, al)
+              }
+
+              private fun showFallback() {
+                  mainHandler.post {
+                      textureView.visibility = GONE
+                      fallbackView.visibility = VISIBLE
+                  }
               }
 
               private fun updateCameraProjection() {
@@ -234,7 +269,7 @@ jobs:
                           direct.rewind()
 
                           mainHandler.post {
-                              if (destroyed) return@post
+                              if (destroyed || filamentFailed) return@post
                               try {
                                   val loaded: FilamentAsset = al.createAsset(direct) ?: return@post
                                   resourceLoader?.loadResources(loaded)
@@ -309,9 +344,7 @@ jobs:
                           val tm = engine?.transformManager
                           if (tm != null) {
                               val inst = tm.getInstance(currentAsset.root)
-                              if (inst != 0) {
-                                  tm.setTransform(inst, modelM)
-                              }
+                              if (inst != 0) tm.setTransform(inst, modelM)
                           }
                       } catch (_: Throwable) {}
                   }
@@ -356,11 +389,276 @@ jobs:
           }
           EOF
 
+          # 2) Ensure MyraVoiceEngine singleton is used and doesn't crash on busy
+          cat > "$DEST/speech/MyraVoiceEngine.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.speech
+
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+
+          object MyraVoiceEngine {
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private var recognizer: SpeechRecognizer? = null
+              private var appContext: Context? = null
+              private var localeTag: String = "en-IN"
+
+              @Volatile private var mode: String = "IDLE"
+              @Volatile private var wakeEnabled: Boolean = false
+              @Volatile private var retryCount: Int = 0
+
+              private var onWakeCallback: ((String) -> Unit)? = null
+              private var onPartialCallback: ((String) -> Unit)? = null
+              private var onCommandCallback: ((String) -> Unit)? = null
+              private var onErrorCallback: ((String) -> Unit)? = null
+              private var pendingRestart: Runnable? = null
+
+              private val wakeRegex = Regex("""\b(myra|maira|meera|myraa|mira)\b""", RegexOption.IGNORE_CASE)
+
+              private val listener = object : RecognitionListener {
+                  override fun onReadyForSpeech(params: Bundle?) {}
+                  override fun onBeginningOfSpeech() {}
+                  override fun onRmsChanged(rmsdB: Float) {}
+                  override fun onBufferReceived(buffer: ByteArray?) {}
+                  override fun onEndOfSpeech() {}
+
+                  override fun onError(error: Int) {
+                      when (error) {
+                          SpeechRecognizer.ERROR_NO_MATCH,
+                          SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                              retryCount = 0
+                              scheduleRestart(300L)
+                          }
+                          SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                              retryCount++
+                              if (retryCount <= 2) {
+                                  scheduleRestart(900L)
+                              } else {
+                                  retryCount = 0
+                                  mainHandler.post { onErrorCallback?.invoke("Suno... phir se bolo") }
+                                  stopAndResumeWake(1000L)
+                              }
+                          }
+                          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                              mainHandler.post { onErrorCallback?.invoke("Mic permission chahiye") }
+                          }
+                          else -> scheduleRestart(600L)
+                      }
+                  }
+
+                  override fun onResults(results: Bundle?) {
+                      val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                      if (text.isBlank()) { scheduleRestart(300L); return }
+
+                      if (mode == "WAKE") {
+                          val match = wakeRegex.find(text)
+                          if (match != null) {
+                              val trailing = text.substring(match.range.last + 1).trim().trimStart(',', '.', ' ', ':', '-')
+                              mode = "PROCESSING"
+                              if (trailing.length >= 2) mainHandler.post { onWakeCallback?.invoke(trailing) }
+                              else mainHandler.post { onWakeCallback?.invoke("") }
+                          } else scheduleRestart(250L)
+                      } else if (mode == "COMMAND") {
+                          mode = "PROCESSING"
+                          retryCount = 0
+                          mainHandler.post { onCommandCallback?.invoke(text) }
+                      }
+                  }
+
+                  override fun onPartialResults(partialResults: Bundle?) {
+                      if (mode == "COMMAND") {
+                          val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                          if (p.isNotBlank()) mainHandler.post { onPartialCallback?.invoke(p) }
+                      }
+                  }
+
+                  override fun onEvent(eventType: Int, params: Bundle?) {}
+              }
+
+              private fun ensureRecognizer(context: Context) {
+                  val ctx = context.applicationContext
+                  appContext = ctx
+                  if (recognizer == null) {
+                      try {
+                          recognizer = SpeechRecognizer.createSpeechRecognizer(ctx).also {
+                              it.setRecognitionListener(listener)
+                          }
+                      } catch (_: Throwable) {}
+                  }
+              }
+
+              private fun cancelPending() {
+                  pendingRestart?.let { mainHandler.removeCallbacks(it) }
+                  pendingRestart = null
+              }
+
+              private fun scheduleRestart(delayMs: Long) {
+                  cancelPending()
+                  val ctx = appContext ?: return
+                  val targetMode = mode
+                  if (targetMode != "WAKE" && targetMode != "COMMAND") return
+                  val r = Runnable {
+                      if (mode == targetMode) startListeningInternal(ctx, targetMode)
+                  }
+                  pendingRestart = r
+                  mainHandler.postDelayed(r, delayMs)
+              }
+
+              fun enableWakeWord(context: Context, locale: String = "en-IN", onWake: (String) -> Unit) {
+                  mainHandler.post {
+                      wakeEnabled = true
+                      localeTag = locale
+                      onWakeCallback = onWake
+                      ensureRecognizer(context)
+                      if (mode != "COMMAND" && mode != "PROCESSING") {
+                          mode = "WAKE"
+                          retryCount = 0
+                          cancelPending()
+                          recognizer?.cancel()
+                          scheduleRestart(250L)
+                      }
+                  }
+              }
+
+              fun disableWakeWord() {
+                  mainHandler.post {
+                      wakeEnabled = false
+                      if (mode == "WAKE") {
+                          mode = "IDLE"
+                          cancelPending()
+                          recognizer?.cancel()
+                      }
+                  }
+              }
+
+              fun listenForCommand(context: Context, locale: String = "en-IN", onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
+                  mainHandler.post {
+                      localeTag = locale
+                      onPartialCallback = onPartial
+                      onCommandCallback = onResult
+                      onErrorCallback = onError
+                      ensureRecognizer(context)
+                      mode = "COMMAND"
+                      retryCount = 0
+                      cancelPending()
+                      recognizer?.cancel()
+                      scheduleRestart(220L)
+                  }
+              }
+
+              fun stopCommandListeningAndResumeWake(delayMs: Long = 500L) {
+                  mainHandler.post {
+                      cancelPending()
+                      recognizer?.cancel()
+                      if (wakeEnabled) {
+                          mode = "WAKE"
+                          retryCount = 0
+                          scheduleRestart(delayMs)
+                      } else mode = "IDLE"
+                  }
+              }
+
+              private fun stopAndResumeWake(delayMs: Long) {
+                  mainHandler.post {
+                      cancelPending()
+                      recognizer?.cancel()
+                      if (wakeEnabled) {
+                          mode = "WAKE"
+                          retryCount = 0
+                          scheduleRestart(delayMs)
+                      } else mode = "IDLE"
+                  }
+              }
+
+              private fun startListeningInternal(ctx: Context, targetMode: String) {
+                  val sr = recognizer ?: return
+                  val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+                      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, targetMode == "COMMAND")
+                      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                  }
+                  try { sr.startListening(intent) } catch (_: Throwable) { scheduleRestart(800L) }
+              }
+          }
+          EOF
+
+          # 3) Ensure MyraOrb3D calls onResumeView and uses fallback safely
+          cat > "$DEST/ui/MyraOrb3D.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.ui
+
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.viewinterop.AndroidView
+          import com.mobeen786mughal.voiceassistant.render.MyraGLView
+
+          @Composable
+          fun MyraOrb3D(
+              isListening: Boolean,
+              isProcessing: Boolean,
+              isSpeaking: Boolean,
+              modifier: Modifier = Modifier,
+              size: Dp = 260.dp
+          ) {
+              Box(modifier = modifier.size(size)) {
+                  AndroidView(
+                      modifier = Modifier.matchParentSize(),
+                      factory = { ctx ->
+                          MyraGLView(ctx).apply {
+                              setVisualState(isListening, isProcessing, isSpeaking)
+                              onResumeView()
+                          }
+                      },
+                      update = { glView ->
+                          glView.setVisualState(isListening, isProcessing, isSpeaking)
+                      }
+                  )
+              }
+          }
+          EOF
+
+          # 4) Copy GLB model and icon again
+          ASSETS="app/src/main/assets"
+          mkdir -p "$ASSETS"
+          GLB_SRC=$(find . -type f -iname "*.glb" ! -path "./app/src/main/assets/myra.glb" | head -n 1 || true)
+          if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
+            cp "$GLB_SRC" "$ASSETS/myra.glb"
+          fi
+
+          DRAWABLE="app/src/main/res/drawable"
+          mkdir -p "$DRAWABLE"
+          rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
+          ICON_SRC=$(find . -type f \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
+          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
+            cp "$ICON_SRC" "$DRAWABLE/myra_icon.webp"
+          else
+            cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#8B5CF6" android:pathData="M54,18a36,36 0,1 0,0.1 0z"/>
+              <path android:fillColor="#38BDF8" android:pathData="M54,30a24,24 0,1 0,0.1 0z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M54,44a10,10 0,1 0,0.1 0z"/>
+          </vector>
+          EOF
+          fi
+
+          rm -f MIT License
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "fix: remove Renderer.setSwapChain, use Surface for Filament swapchain [skip ci]"
+            git commit -m "fix: crash-proof Filament JNI load + fallback + singleton voice engine [skip ci]"
             git push || true
           fi
 
