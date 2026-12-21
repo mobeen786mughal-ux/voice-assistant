@@ -1,6 +1,7 @@
 package com.mobeen786mughal.voiceassistant
 
 import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -29,17 +30,24 @@ class MainActivity : ComponentActivity() {
         Manifest.permission.SEND_SMS,
         Manifest.permission.READ_CONTACTS,
         Manifest.permission.CAMERA,
-        Manifest.permission.POST_NOTIFICATIONS
+        Manifest.permission.POST_NOTIFICATIONS,
+        Manifest.permission.ACCESS_FINE_LOCATION,
+        Manifest.permission.ACCESS_COARSE_LOCATION
     )
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 101)
+            } catch (_: Exception) {}
+        }
+    }
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         permissionLauncher.launch(runtimePermissions)
 
         setContent {
@@ -48,27 +56,17 @@ class MainActivity : ComponentActivity() {
                 val viewModel: AssistantViewModel = viewModel()
                 val state by viewModel.uiState.collectAsState()
 
-                LaunchedEffect(Unit) {
-                    viewModel.refreshEnvironmentStatus()
-                }
+                LaunchedEffect(Unit) { viewModel.refreshEnvironmentStatus() }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = "home"
-                ) {
+                NavHost(navController = navController, startDestination = "home") {
                     composable("home") {
                         Scaffold(
                             topBar = {
                                 TopAppBar(
-                                    title = { Text("Voice Assistant") },
+                                    title = { Text("Myra") },
                                     actions = {
-                                        IconButton(
-                                            onClick = { navController.navigate("settings") }
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Settings,
-                                                contentDescription = "Settings"
-                                            )
+                                        IconButton(onClick = { navController.navigate("settings") }) {
+                                            Icon(Icons.Default.Settings, contentDescription = "Settings")
                                         }
                                     }
                                 )
@@ -82,12 +80,11 @@ class MainActivity : ComponentActivity() {
                                     onOpenSettings = { navController.navigate("settings") },
                                     onRefreshStatus = viewModel::refreshEnvironmentStatus,
                                     onToggleOverlay = {
-                                        if (state.overlayEnabled) {
-                                            viewModel.stopOverlayService()
-                                        } else {
-                                            viewModel.launchOverlayService()
-                                        }
-                                    }
+                                        if (state.overlayEnabled) viewModel.stopOverlayService()
+                                        else viewModel.launchOverlayService()
+                                    },
+                                    onToggleWakeWord = viewModel::toggleWakeWord,
+                                    onToggleStealth = viewModel::toggleStealth
                                 )
                             }
                         }
