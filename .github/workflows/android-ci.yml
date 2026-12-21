@@ -18,11 +18,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-fix full Myra project
+      - name: Auto-fix Myra project
         run: |
           set -e
 
-          # Root gradle.properties
+          # 1) Gradle files
           cat > gradle.properties << 'EOF'
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           org.gradle.parallel=true
@@ -32,7 +32,6 @@ jobs:
           kotlin.code.style=official
           EOF
 
-          # Root settings.gradle.kts
           cat > settings.gradle.kts << 'EOF'
           pluginManagement {
               repositories {
@@ -52,7 +51,6 @@ jobs:
           include(":app")
           EOF
 
-          # Root build.gradle.kts
           cat > build.gradle.kts << 'EOF'
           plugins {
               id("com.android.application") version "8.7.3" apply false
@@ -61,7 +59,6 @@ jobs:
           }
           EOF
 
-          # app/build.gradle.kts
           mkdir -p app
           cat > app/build.gradle.kts << 'EOF'
           plugins {
@@ -111,7 +108,7 @@ jobs:
               implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
               implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
               implementation("androidx.activity:activity-compose:1.9.3")
-              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
               implementation("androidx.compose.ui:ui")
               implementation("androidx.compose.ui:ui-graphics")
               implementation("androidx.compose.ui:ui-tooling-preview")
@@ -125,10 +122,125 @@ jobs:
           }
           EOF
 
+          # 2) Resources + Manifest
+          mkdir -p app/src/main/res/values app/src/main/res/xml
+
+          cat > app/src/main/res/values/strings.xml << 'EOF'
+          <resources>
+              <string name="app_name">Myra</string>
+              <string name="accessibility_service_label">Myra Full Phone Control</string>
+              <string name="accessibility_service_description">Myra uses Accessibility to read screen, tap, type, scroll, swipe and control apps.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values/colors.xml << 'EOF'
+          <resources>
+              <color name="brand_primary">#8B5CF6</color>
+              <color name="brand_on_primary">#FFFFFF</color>
+              <color name="brand_background">#070610</color>
+              <color name="brand_surface">#120F24</color>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values/themes.xml << 'EOF'
+          <resources xmlns:tools="http://schemas.android.com/tools">
+              <style name="Theme.VoiceAssistant" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:statusBarColor">@color/brand_background</item>
+                  <item name="android:navigationBarColor">@color/brand_background</item>
+                  <item name="android:windowBackground">@color/brand_background</item>
+                  <item name="android:windowLightStatusBar" tools:targetApi="23">false</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_service_config.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/accessibility_service_description"
+              android:notificationTimeout="80"/>
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+              <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
+              <uses-permission android:name="android.permission.CALL_PHONE"/>
+              <uses-permission android:name="android.permission.SEND_SMS"/>
+              <uses-permission android:name="android.permission.READ_CONTACTS"/>
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.BLUETOOTH"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+              <uses-permission android:name="android.permission.FLASHLIGHT"/>
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+                  tools:ignore="QueryAllPackagesPermission"/>
+
+              <application
+                  android:name=".VoiceAssistantApp"
+                  android:allowBackup="false"
+                  android:icon="@drawable/myra_icon"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.VoiceAssistant"
+                  android:usesCleartextTraffic="true"
+                  tools:targetApi="35">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@style/Theme.VoiceAssistant">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".service.VoiceAccessibilityService"
+                      android:exported="false"
+                      android:label="@string/accessibility_service_label"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config"/>
+                  </service>
+
+                  <service
+                      android:name=".service.OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="microphone|location"/>
+
+              </application>
+          </manifest>
+          EOF
+
+          # 3) Move packages
           DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
           mkdir -p "$DEST"
 
-          # Move/merge misplaced packages into proper package path
           for d in actions brain data service speech tts ui render location; do
             if [ -d "$d" ]; then
               mkdir -p "$DEST/$d"
@@ -147,7 +259,7 @@ jobs:
             if [ -f "app/$f" ]; then cp "app/$f" "$DEST/$f"; rm -f "app/$f"; fi
           done
 
-          # Ensure complete valid ApiKeyStore.kt (fixes partial snippet issue)
+          # 4) Ensure ApiKeyStore
           mkdir -p "$DEST/data"
           cat > "$DEST/data/ApiKeyStore.kt" << 'EOF'
           package com.mobeen786mughal.voiceassistant.data
@@ -158,19 +270,14 @@ jobs:
           import androidx.security.crypto.MasterKey
 
           class ApiKeyStore(context: Context) {
-
               private val appContext = context.applicationContext
-
               private val prefs: SharedPreferences by lazy {
                   try {
                       val masterKey = MasterKey.Builder(appContext)
                           .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                           .build()
-
                       EncryptedSharedPreferences.create(
-                          appContext,
-                          "secure_voice_assistant_prefs",
-                          masterKey,
+                          appContext, "secure_voice_assistant_prefs", masterKey,
                           EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                           EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                       )
@@ -228,20 +335,11 @@ jobs:
                   const val PROVIDER_GROQ = "groq"
                   const val PROVIDER_OPENAI = "openai"
                   const val PROVIDER_CLAUDE = "claude"
-
-                  val PROVIDER_LIST = listOf(
-                      PROVIDER_GEMINI,
-                      PROVIDER_GROQ,
-                      PROVIDER_OPENAI,
-                      PROVIDER_CLAUDE
-                  )
-
+                  val PROVIDER_LIST = listOf(PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OPENAI, PROVIDER_CLAUDE)
                   const val DEFAULT_SYSTEM_PROMPT =
                       "You are Myra, an advanced Android AI voice assistant with FULL phone control and location navigation. " +
                       "Always return STRICT JSON only: " +
-                      "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|TYPE_TEXT|SCROLL|SWIPE|TAP_POINT|BACK|HOME|RECENTS|NOTIFICATIONS|QUICK_SETTINGS|MEDIA|VOLUME|READ_SCREEN|WHERE_AM_I|NAVIGATE|STOP_NAVIGATION|STEALTH_MODE|STOP|CHAT\",\"args\":{...},\"reply\":\"short reply\"}. " +
-                      "Use exact visible screen labels from screen nodes for TAP_TEXT. Use WHERE_AM_I when user asks location. Use NAVIGATE with args.destination for directions. Use STEALTH_MODE for private low-volume mode."
-
+                      "{\"action\":\"OPEN_APP|CALL|SMS|ALARM|WIFI|BLUETOOTH|FLASHLIGHT|TAP_TEXT|TYPE_TEXT|SCROLL|SWIPE|TAP_POINT|BACK|HOME|RECENTS|NOTIFICATIONS|QUICK_SETTINGS|MEDIA|VOLUME|READ_SCREEN|WHERE_AM_I|NAVIGATE|STOP_NAVIGATION|STEALTH_MODE|STOP|CHAT\",\"args\":{...},\"reply\":\"short reply\"}."
                   private const val KEY_SELECTED_PROVIDER = "selected_provider"
                   private const val KEY_SPEECH_LOCALE = "speech_locale"
                   private const val KEY_AUTO_SPEAK = "auto_speak"
@@ -250,7 +348,73 @@ jobs:
           }
           EOF
 
-          # Icon handling: convert Myra_app_icon.webp to PNG or fallback vector
+          # 5) Auto stubs for new files (only if missing)
+          mkdir -p "$DEST/render" "$DEST/location" "$DEST/speech"
+
+          if [ ! -f "$DEST/render/MyraModelLoader.kt" ]; then
+            cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.render
+          import android.content.Context
+          data class MyraMesh(val vertices: FloatArray, val normals: FloatArray, val indices: IntArray)
+          object MyraModelLoader {
+              fun loadFromAssets(context: Context): MyraMesh = MyraMesh(floatArrayOf(), floatArrayOf(), intArrayOf())
+              fun generateSphereMesh(): MyraMesh = MyraMesh(floatArrayOf(), floatArrayOf(), intArrayOf())
+          }
+          EOF
+          fi
+
+          if [ ! -f "$DEST/render/MyraGLView.kt" ]; then
+            cat > "$DEST/render/MyraGLView.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.render
+          import android.content.Context
+          import android.opengl.GLES30
+          import android.opengl.GLSurfaceView
+          import javax.microedition.khronos.egl.EGLConfig
+          import javax.microedition.khronos.opengles.GL10
+          class MyraGLView(context: Context) : GLSurfaceView(context) {
+              init {
+                  setEGLContextClientVersion(3)
+                  setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+                  holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+                  setZOrderOnTop(true)
+                  setRenderer(object : Renderer {
+                      override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { GLES30.glClearColor(0.15f, 0.1f, 0.3f, 1f) }
+                      override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { GLES30.glViewport(0, 0, width, height) }
+                      override fun onDrawFrame(gl: GL10?) { GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT) }
+                  })
+              }
+              fun setVisualState(listening: Boolean, processing: Boolean, speaking: Boolean) {}
+          }
+          EOF
+          fi
+
+          if [ ! -f "$DEST/location/LocationEngine.kt" ]; then
+            cat > "$DEST/location/LocationEngine.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.location
+          import android.content.Context
+          class LocationEngine(private val context: Context) {
+              var onGuidance: ((String) -> Unit)? = null
+              fun getWhereAmI(onResult: (String) -> Unit) { onResult("LocationEngine stub: paste real LocationEngine.kt") }
+              fun startNavigation(destinationQuery: String, onResult: (String) -> Unit) { onResult("Navigation stub: paste real LocationEngine.kt") }
+              fun stopNavigation() {}
+          }
+          EOF
+          fi
+
+          if [ ! -f "$DEST/speech/WakeWordManager.kt" ]; then
+            cat > "$DEST/speech/WakeWordManager.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.speech
+          import android.content.Context
+          class WakeWordManager(private val context: Context, private val localeTag: String = "en-IN", private val onWakeWord: (String) -> Unit) {
+              fun start() {}
+              fun stop() {}
+              fun pause() {}
+              fun resume() {}
+          }
+          EOF
+          fi
+
+          # 6) Icon handling
           DRAWABLE="app/src/main/res/drawable"
           mkdir -p "$DRAWABLE"
           rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png" "$DRAWABLE/myra_icon.webp"
@@ -265,11 +429,7 @@ jobs:
           fi
           if [ ! -f "$DRAWABLE/myra_icon.png" ] && [ ! -f "$DRAWABLE/myra_icon.webp" ]; then
             cat > "$DRAWABLE/myra_icon.xml" << 'EOF'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp"
-              android:height="108dp"
-              android:viewportWidth="108"
-              android:viewportHeight="108">
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <path android:fillColor="#070610" android:pathData="M0,0h108v108h-108z"/>
               <path android:fillColor="#8B5CF6" android:pathData="M54,18a36,36 0,1 0,0.1 0z"/>
               <path android:fillColor="#38BDF8" android:pathData="M54,30a24,24 0,1 0,0.1 0z"/>
@@ -278,27 +438,37 @@ jobs:
           EOF
           fi
 
-          # 3D Model handling (.glb -> assets/myra.glb)
+          # 7) GLB model handling
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
           GLB_SRC=$(find . -maxdepth 5 -iname "*.glb" | grep -v "app/src/main/assets/myra.glb" | head -n 1 || true)
           if [ -n "$GLB_SRC" ] && [ -f "$GLB_SRC" ]; then
             cp "$GLB_SRC" "$ASSETS/myra.glb"
-            echo "3D Model set from: $GLB_SRC"
           fi
 
           rm -f MIT License
-
-          echo "=== KOTLIN FILES ==="
-          find "$DEST" -type f | sort || true
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore: auto-fix Myra 3.0 build [skip ci]"
+            git commit -m "chore: auto-fix Myra build [skip ci]"
             git push || true
           fi
+
+      - name: Project diagnostics
+        run: |
+          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
+          {
+            echo "## Myra Build Diagnostics"
+            echo "### Kotlin files found:"
+            find "$DEST" -type f -name "*.kt" | sort || true
+            echo ""
+            echo "### Critical file check:"
+            for f in MainActivity.kt VoiceAssistantApp.kt data/ApiKeyStore.kt brain/CommandParser.kt brain/ProviderRouter.kt actions/ActionExecutor.kt speech/SpeechRecognizerManager.kt speech/WakeWordManager.kt tts/TtsManager.kt service/AccessibilityBridge.kt service/VoiceAccessibilityService.kt service/OverlayService.kt render/MyraGLView.kt render/MyraModelLoader.kt location/LocationEngine.kt ui/AssistantViewModel.kt ui/HomeScreen.kt ui/SettingsScreen.kt ui/MyraOrb3D.kt ui/theme/Theme.kt; do
+              [ -f "$DEST/$f" ] || echo "- MISSING: $f"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -328,10 +498,15 @@ jobs:
           set +e
           gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
           CODE=$?
-          echo "=========================================="
-          echo "GRADLE EXIT CODE: $CODE"
-          echo "=========================================="
-          cat build.log
+          {
+            echo "## Build Result: exit code $CODE"
+            echo ""
+            echo "### Exact Errors"
+            grep -n -E "FAILURE:|What went wrong:|e: file://|error:|Caused by:|Unresolved reference|Type mismatch|Compilation error|AAPT: error" build.log | head -n 60 || true
+            echo ""
+            echo "### Last 40 lines"
+            tail -n 40 build.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
           exit $CODE
 
       - name: Upload build log on failure
