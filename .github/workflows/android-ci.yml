@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -13,6 +17,135 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Auto-fix project structure
+        run: |
+          set -e
+
+          # 1. Ensure settings.gradle.kts
+          cat > settings.gradle.kts << 'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "VoiceAssistant"
+          include(":app")
+          EOF
+
+          # 2. Ensure app/build.gradle.kts
+          mkdir -p app
+          cat > app/build.gradle.kts << 'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.mobeen786mughal.voiceassistant"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.mobeen786mughal.voiceassistant"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+
+              packaging {
+                  resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+              implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.ui:ui-tooling-preview")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.navigation:navigation-compose:2.8.3")
+              implementation("androidx.security:security-crypto:1.1.0-alpha06")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+              debugImplementation("androidx.compose.ui:ui-tooling")
+          }
+          EOF
+
+          # 3. Move misplaced Kotlin packages from root or app/ into proper path
+          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
+          mkdir -p "$DEST"
+
+          for d in actions brain data service speech tts ui; do
+            if [ -d "$d" ]; then
+              mkdir -p "$DEST/$d"
+              cp -r "$d"/. "$DEST/$d"/
+              rm -rf "$d"
+            fi
+            if [ -d "app/$d" ]; then
+              mkdir -p "$DEST/$d"
+              cp -r "app/$d"/. "$DEST/$d"/
+              rm -rf "app/$d"
+            fi
+          done
+
+          for f in MainActivity.kt VoiceAssistantApp.kt; do
+            if [ -f "$f" ]; then
+              cp "$f" "$DEST/$f"
+              rm -f "$f"
+            fi
+            if [ -f "app/$f" ]; then
+              cp "app/$f" "$DEST/$f"
+              rm -f "app/$f"
+            fi
+          done
+
+          # 4. Print files for verification
+          echo "=== PROJECT FILES ==="
+          find app -maxdepth 8 -type f | sort
+
+          # 5. Commit structure fix back to repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: auto-fix project structure [skip ci]"
+            git push || true
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -45,8 +178,8 @@ jobs:
       - name: Show build log on failure
         if: failure()
         run: |
-          echo "===== BUILD LOG ====="
-          tail -n 200 build.log || true
+          echo "===== BUILD LOG TAIL ====="
+          tail -n 250 build.log || true
 
       - name: Upload build log on failure
         if: failure()
@@ -55,9 +188,6 @@ jobs:
           name: gradle-build-log
           path: build.log
           if-no-files-found: ignore
-
-      - name: Find generated APK
-        run: find app/build/outputs -name "*.apk" || true
 
       - name: Upload Debug APK
         if: success()
