@@ -13,265 +13,18 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fix Skinning, Textures, Animation & White/Black Model Bug
+      - name: Fix Model Color + Compile Errors
         run: |
           set -e
-
           DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
-          mkdir -p "$DEST/render" "$DEST/ui" "$DEST/service"
+          mkdir -p "$DEST/render" "$DEST/ui"
 
-          # --- 1) MyraModelLoader.kt - FULL FIXED (Texture + BaseColor) ---
-          cat > "$DEST/render/MyraModelLoader.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.render
-
-          import android.content.Context
-          import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.nio.ByteBuffer
-          import java.nio.ByteOrder
-          import kotlin.math.max
-
-          data class GlbNode(
-              var baseTranslation: FloatArray = floatArrayOf(0f,0f,0f),
-              var baseRotation: FloatArray = floatArrayOf(0f,0f,0f,1f),
-              var baseScale: FloatArray = floatArrayOf(1f,1f,1f),
-              var baseMatrix: FloatArray = FloatArray(16),
-              var hasMatrix: Boolean = false,
-              var children: List<Int> = emptyList()
-          )
-          data class GlbSkin(val joints: List<Int>, val inverseBindMatrices: FloatArray)
-          data class GlbChannel(val nodeIndex: Int, val path: Int, val times: FloatArray, val values: FloatArray, val components: Int, val interpolation: String)
-          data class GlbAnimation(val name: String, val channels: List<GlbChannel>, val duration: Float)
-          data class GlbPrimitive(
-              var positions: FloatArray,
-              var normals: FloatArray,
-              var texCoords: FloatArray?,
-              var indices: IntArray,
-              var jointIndices: IntArray?,
-              var weights: FloatArray?,
-              var skinIndex: Int,
-              var bitmap: Bitmap?,
-              var baseColor: FloatArray
-          )
-          data class GlbModel(val primitives: List<GlbPrimitive>, val nodes: List<GlbNode>, val rootNodes: List<Int>, val skins: List<GlbSkin>, val animations: List<GlbAnimation>)
-
-          object MyraModelLoader {
-
-              fun loadFromAssets(ctx: Context): GlbModel {
-                  val bytes = ctx.assets.open("myra.glb").readBytes()
-                  return parseGlb(bytes)
-              }
-
-              fun generateSphereModel(): GlbModel {
-                  val pos = mutableListOf<Float>(); val norm = mutableListOf<Float>(); val idx = mutableListOf<Int>(); val uv = mutableListOf<Float>()
-                  val seg = 24; val ring = 16
-                  for (y in 0..ring) {
-                      val v = y.toFloat()/ring; val phi = v*Math.PI
-                      for (x in 0..seg) {
-                          val u = x.toFloat()/seg; val theta = u*2*Math.PI
-                          val px = (Math.sin(phi)*Math.cos(theta)).toFloat(); val py = Math.cos(phi).toFloat(); val pz = (Math.sin(phi)*Math.sin(theta)).toFloat()
-                          pos.add(px); pos.add(py); pos.add(pz); norm.add(px); norm.add(py); norm.add(pz); uv.add(u); uv.add(v)
-                      }
-                  }
-                  for (y in 0 until ring) for (x in 0 until seg) {
-                      val a = y*(seg+1)+x; val b = a+seg+1
-                      idx.add(a); idx.add(b); idx.add(a+1); idx.add(b); idx.add(b+1); idx.add(a+1)
-                  }
-                  val prim = GlbPrimitive(pos.toFloatArray(), norm.toFloatArray(), uv.toFloatArray(), idx.toIntArray(), null, null, -1, null, floatArrayOf(1f,1f,1f,1f))
-                  val node = GlbNode()
-                  return GlbModel(listOf(prim), listOf(node), listOf(0), emptyList(), emptyList())
-              }
-
-              private fun parseGlb(bytes: ByteArray): GlbModel {
-                  val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                  buf.int; buf.int; val totalLen = buf.int
-                  val chunkLen = buf.int; val chunkType = buf.int
-                  val jsonBytes = ByteArray(chunkLen); buf.get(jsonBytes)
-                  val json = JSONObject(String(jsonBytes, Charsets.UTF_8))
-                  var binBytes = ByteArray(0); var binOffset = 0
-                  if (buf.remaining() >= 8) {
-                      val binLen = buf.int; val binType = buf.int
-                      binBytes = ByteArray(binLen); buf.get(binBytes); binOffset = 0
-                  }
-                  val binBuf = ByteBuffer.wrap(binBytes).order(ByteOrder.LITTLE_ENDIAN)
-
-                  fun getAccessor(idx: Int): JSONObject = json.getJSONArray("accessors").getJSONObject(idx)
-                  fun getBufferView(idx: Int): JSONObject = json.getJSONArray("bufferViews").getJSONObject(idx)
-                  fun readFloats(accIdx: Int): FloatArray {
-                      val acc = getAccessor(accIdx); val bv = getBufferView(acc.getInt("bufferView"))
-                      val byteOffset = (bv.optInt("byteOffset",0) + acc.optInt("byteOffset",0))
-                      val count = acc.getInt("count"); val type = acc.getString("type")
-                      val comp = when(type){ "SCALAR"->1; "VEC2"->2; "VEC3"->3; "VEC4"->4; "MAT4"->16; else->3 }
-                      val out = FloatArray(count*comp)
-                      val compType = acc.getInt("componentType")
-                      for (i in out.indices) {
-                          val off = byteOffset + i*4
-                          // 5126 = FLOAT
-                          out[i] = if (compType==5126) binBuf.getFloat(off) else 0f
-                      }
-                      return out
-                  }
-                  fun readIndices(accIdx: Int): IntArray {
-                      val acc = getAccessor(accIdx); val bv = getBufferView(acc.getInt("bufferView"))
-                      val byteOffset = (bv.optInt("byteOffset",0) + acc.optInt("byteOffset",0))
-                      val count = acc.getInt("count"); val compType = acc.getInt("componentType")
-                      val out = IntArray(count)
-                      for (i in 0 until count) {
-                          val off = byteOffset + i * when(compType){ 5121->1; 5123->2; else->4 }
-                          out[i] = when(compType){ 5121-> binBuf.get(off).toInt() and 0xFF; 5123-> binBuf.getShort(off).toInt() and 0xFFFF; else-> binBuf.getInt(off) }
-                      }
-                      return out
-                  }
-                  fun readJoints(accIdx: Int): IntArray {
-                      val acc = getAccessor(accIdx); val bv = getBufferView(acc.getInt("bufferView"))
-                      val byteOffset = (bv.optInt("byteOffset",0) + acc.optInt("byteOffset",0))
-                      val count = acc.getInt("count"); val compType = acc.getInt("componentType")
-                      val out = IntArray(count*4)
-                      for (i in 0 until count*4) {
-                          val off = byteOffset + i * when(compType){ 5121->1; 5123->2; else->4 }
-                          out[i] = when(compType){ 5121-> binBuf.get(off).toInt() and 0xFF; 5123-> binBuf.getShort(off).toInt() and 0xFFFF; else-> binBuf.getInt(off) }
-                      }
-                      return out
-                  }
-
-                  // --- TEXTURE LOADING FIX ---
-                  val imagesArr = json.optJSONArray("images") ?: JSONArray()
-                  val texturesArr = json.optJSONArray("textures") ?: JSONArray()
-                  val materialsArr = json.optJSONArray("materials") ?: JSONArray()
-                  val bitmapCache = HashMap<Int, Bitmap?>()
-                  fun getBitmapForMaterial(matIdx: Int): Bitmap? {
-                      if (matIdx < 0 || matIdx >= materialsArr.length()) return null
-                      if (bitmapCache.containsKey(matIdx)) return bitmapCache[matIdx]
-                      var result: Bitmap? = null
-                      try {
-                          val mat = materialsArr.getJSONObject(matIdx)
-                          val pbr = mat.optJSONObject("pbrMetallicRoughness")
-                          val texInfo = pbr?.optJSONObject("baseColorTexture")
-                          if (texInfo != null) {
-                              val texIdx = texInfo.optInt("index", -1)
-                              if (texIdx >= 0 && texIdx < texturesArr.length()) {
-                                  val tex = texturesArr.getJSONObject(texIdx)
-                                  val imgIdx = tex.optInt("source", -1)
-                                  if (imgIdx >= 0 && imgIdx < imagesArr.length()) {
-                                      val img = imagesArr.getJSONObject(imgIdx)
-                                      if (img.has("bufferView")) {
-                                          val bv = getBufferView(img.getInt("bufferView"))
-                                          val off = bv.optInt("byteOffset",0)
-                                          val len = bv.getInt("byteLength")
-                                          val b = binBytes.copyOfRange(off, off+len)
-                                          result = BitmapFactory.decodeByteArray(b, 0, b.size)
-                                      } else if (img.has("uri")) {
-                                          // External file - try assets
-                                          try { val s = ctxAssetsHack(img.getString("uri")); if (s!=null) result = s } catch(_: Throwable){}
-                                      }
-                                  }
-                              }
-                          }
-                      } catch(_: Throwable){}
-                      bitmapCache[matIdx] = result
-                      return result
-                  }
-                  fun getBaseColorForMaterial(matIdx: Int): FloatArray {
-                      if (matIdx < 0 || matIdx >= materialsArr.length()) return floatArrayOf(1f,1f,1f,1f)
-                      val mat = materialsArr.getJSONObject(matIdx)
-                      val pbr = mat.optJSONObject("pbrMetallicRoughness")
-                      val arr = pbr?.optJSONArray("baseColorFactor")
-                      if (arr != null && arr.length()>=3) {
-                          val r = arr.getDouble(0).toFloat(); val g = arr.getDouble(1).toFloat(); val b = arr.getDouble(2).toFloat()
-                          // Agar baseColor black hai aur texture hai to white rakho taake texture ka color aaye
-                          val hasTex = pbr.optJSONObject("baseColorTexture") != null
-                          if (r < 0.01f && g < 0.01f && b < 0.01f && hasTex) return floatArrayOf(1f,1f,1f,1f)
-                          return floatArrayOf(r,g,b,1f)
-                      }
-                      return floatArrayOf(1f,1f,1f,1f)
-                  }
-
-                  // Nodes
-                  val nodesArr = json.optJSONArray("nodes") ?: JSONArray()
-                  val nodes = mutableListOf<GlbNode>()
-                  for (i in 0 until nodesArr.length()) {
-                      val n = nodesArr.getJSONObject(i)
-                      val node = GlbNode()
-                      if (n.has("translation")) { val a=n.getJSONArray("translation"); node.baseTranslation=floatArrayOf(a.getDouble(0).toFloat(),a.getDouble(1).toFloat(),a.getDouble(2).toFloat()) }
-                      if (n.has("rotation")) { val a=n.getJSONArray("rotation"); node.baseRotation=floatArrayOf(a.getDouble(0).toFloat(),a.getDouble(1).toFloat(),a.getDouble(2).toFloat(),a.getDouble(3).toFloat()) }
-                      if (n.has("scale")) { val a=n.getJSONArray("scale"); node.baseScale=floatArrayOf(a.getDouble(0).toFloat(),a.getDouble(1).toFloat(),a.getDouble(2).toFloat()) }
-                      if (n.has("matrix")) { val a=n.getJSONArray("matrix"); for(k in 0..15) node.baseMatrix[k]=a.getDouble(k).toFloat(); node.hasMatrix=true }
-                      if (n.has("children")) { val a=n.getJSONArray("children"); val l=mutableListOf<Int>(); for(k in 0 until a.length()) l.add(a.getInt(k)); node.children=l }
-                      nodes.add(node)
-                  }
-                  val scenes = json.optJSONArray("scenes") ?: JSONArray()
-                  val rootNodes = mutableListOf<Int>()
-                  if (scenes.length()>0) { val r = scenes.getJSONObject(json.optInt("scene",0)).optJSONArray("nodes"); if (r!=null) for(i in 0 until r.length()) rootNodes.add(r.getInt(i)) }
-                  if (rootNodes.isEmpty()) for(i in nodes.indices) rootNodes.add(i)
-
-                  // Skins
-                  val skinsArr = json.optJSONArray("skins") ?: JSONArray()
-                  val skins = mutableListOf<GlbSkin>()
-                  for (i in 0 until skinsArr.length()) {
-                      val s = skinsArr.getJSONObject(i)
-                      val jointsArr = s.getJSONArray("joints"); val joints=mutableListOf<Int>(); for(k in 0 until jointsArr.length()) joints.add(jointsArr.getInt(k))
-                      val ibm = if (s.has("inverseBindMatrices")) readFloats(s.getInt("inverseBindMatrices")) else FloatArray(joints.size*16).also{ for(j in joints.indices) it[j*16+0]=1f; it[j*16+5]=1f; it[j*16+10]=1f; it[j*16+15]=1f }
-                      skins.add(GlbSkin(joints, ibm))
-                  }
-
-                  // Meshes / Primitives
-                  val meshesArr = json.optJSONArray("meshes") ?: JSONArray()
-                  val prims = mutableListOf<GlbPrimitive>()
-                  for (m in 0 until meshesArr.length()) {
-                      val mesh = meshesArr.getJSONObject(m)
-                      val primArr = mesh.getJSONArray("primitives")
-                      for (p in 0 until primArr.length()) {
-                          val prim = primArr.getJSONObject(p)
-                          val attrs = prim.getJSONObject("attributes")
-                          val pos = readFloats(attrs.getInt("POSITION"))
-                          val norm = if (attrs.has("NORMAL")) readFloats(attrs.getInt("NORMAL")) else FloatArray(pos.size).also{ for(i in pos.indices step 3) it[i+1]=1f }
-                          val uv = if (attrs.has("TEXCOORD_0")) readFloats(attrs.getInt("TEXCOORD_0")) else null
-                          val idx = if (prim.has("indices")) readIndices(prim.getInt("indices")) else IntArray(pos.size/3){it}
-                          var joints: IntArray? = null; var weights: FloatArray? = null
-                          if (attrs.has("JOINTS_0")) joints = readJoints(attrs.getInt("JOINTS_0"))
-                          if (attrs.has("WEIGHTS_0")) weights = readFloats(attrs.getInt("WEIGHTS_0"))
-                          val matIdx = prim.optInt("material", -1)
-                          val skinIdx = prim.optInt("skin", if (skins.isNotEmpty()) 0 else -1)
-                          // Agar mesh me skin nahi likha to 0 use karo agar skin hai
-                          val finalSkin = if (prim.has("skin")) prim.getInt("skin") else if (skins.isNotEmpty()) 0 else -1
-                          val bmp = getBitmapForMaterial(matIdx)
-                          val baseCol = getBaseColorForMaterial(matIdx)
-                          prims.add(GlbPrimitive(pos, norm, uv, idx, joints, weights, finalSkin, bmp, baseCol))
-                      }
-                  }
-
-                  // Animations
-                  val animsArr = json.optJSONArray("animations") ?: JSONArray()
-                  val anims = mutableListOf<GlbAnimation>()
-                  for (a in 0 until animsArr.length()) {
-                      val anim = animsArr.getJSONObject(a)
-                      val channels = mutableListOf<GlbChannel>(); var dur = 0f
-                      val samplers = anim.getJSONArray("samplers"); val chArr = anim.getJSONArray("channels")
-                      for (c in 0 until chArr.length()) {
-                          val ch = chArr.getJSONObject(c); val samp = samplers.getJSONObject(ch.getInt("sampler"))
-                          val times = readFloats(samp.getInt("input")); val vals = readFloats(samp.getInt("output"))
-                          val path = when(ch.getJSONObject("target").getString("path")){ "translation"->0; "rotation"->1; "scale"->2; else->0 }
-                          val comps = if (path==1) 4 else 3
-                          if (times.isNotEmpty()) dur = max(dur, times.maxOrNull() ?: 0f)
-                          channels.add(GlbChannel(ch.getJSONObject("target").getInt("node"), path, times, vals, comps, samp.optString("interpolation","LINEAR")))
-                      }
-                      anims.add(GlbAnimation(anim.optString("name","anim"), channels, dur))
-                  }
-                  return GlbModel(prims, nodes, rootNodes, skins, anims)
-              }
-              private var ctxAssetsHack: ((String)->Bitmap?)? = null
-          }
-          EOF
-
-          # --- 2) Fixed MyraGLView.kt ---
-          cat > "$DEST/render/MyraGLView.kt" << 'EOF'
+          # ---------- MyraGLView.kt - FULL FIXED ----------
+          cat > "$DEST/render/MyraGLView.kt" << 'KOTLIN_EOF'
           package com.mobeen786mughal.voiceassistant.render
 
           import android.content.Context
@@ -290,6 +43,7 @@ jobs:
           import kotlin.math.acos
           import kotlin.math.cos
           import kotlin.math.max
+          import kotlin.math.min
           import kotlin.math.sin
           import kotlin.math.sqrt
 
@@ -307,167 +61,530 @@ jobs:
               }
               private fun loadModelAsync(ctx: Context) {
                   loader.execute {
-                      try { val model = MyraModelLoader.loadFromAssets(ctx); renderer.setModel(model) }
-                      catch (_: Throwable) { val fallback = MyraModelLoader.generateSphereModel(); renderer.setModel(fallback) }
+                      try {
+                          val model = MyraModelLoader.loadFromAssets(ctx)
+                          renderer.setModel(model)
+                      } catch (_: Throwable) {
+                          val fallback = MyraModelLoader.generateSphereModel()
+                          renderer.setModel(fallback)
+                      }
                   }
               }
-              fun setVisualState(listening: Boolean, processing: Boolean, speaking: Boolean) { renderer.listening=listening; renderer.processing=processing; renderer.speaking=speaking }
+              fun setVisualState(listening: Boolean, processing: Boolean, speaking: Boolean) {
+                  renderer.listening = listening
+                  renderer.processing = processing
+                  renderer.speaking = speaking
+              }
               fun onResumeView() { onResume() }
               fun onPauseView() { onPause() }
-              override fun onDetachedFromWindow() { loader.shutdownNow(); super.onDetachedFromWindow() }
+              override fun onDetachedFromWindow() {
+                  loader.shutdownNow()
+                  super.onDetachedFromWindow()
+              }
 
               private class MyraGLRenderer : Renderer {
-                  @Volatile var listening=false; @Volatile var processing=false; @Volatile var speaking=false
+                  @Volatile var listening = false
+                  @Volatile var processing = false
+                  @Volatile var speaking = false
                   @Volatile private var pendingModel: GlbModel? = null
                   private var loadedModel: GlbModel? = null
-                  private var program=0; private var uMvp=0; private var uModel=0; private var uTexture=0; private var uHasTexture=0; private var uBaseColor=0; private var dummyTex=0
-                  private val projection=FloatArray(16); private val viewM=FloatArray(16); private val modelM=FloatArray(16); private val mvp=FloatArray(16)
-                  private val gpuPrimitives=ArrayList<GpuPrimitive>()
-                  private var startNanos=System.nanoTime(); private var surfaceW=1; private var surfaceH=1
-                  private var centerX=0f; private var centerY=0f; private var centerZ=0f; private var modelScale=1f; private var skinningValid=false
-                  private var curT: Array<FloatArray>=emptyArray(); private var curR: Array<FloatArray>=emptyArray(); private var curS: Array<FloatArray>=emptyArray()
-                  private var localMats: Array<FloatArray>=emptyArray(); private var globalMats: Array<FloatArray>=emptyArray(); private var jointMats: Array<FloatArray>=emptyArray()
-                  private var lastSkinNanos=0L
-                  private data class GpuPrimitive(val primitiveIndex:Int, val vboPos:Int, val vboNorm:Int, val vboUv:Int, val hasUv:Boolean, val ibo:Int, val indexCount:Int, val texId:Int, val baseColor:FloatArray, val isSkinned:Boolean, val skinIndex:Int, val vertexCount:Int, val posWork:FloatArray, val normWork:FloatArray, val posBufWork:FloatBuffer, val normBufWork:FloatBuffer)
-                  fun setModel(model: GlbModel){ pendingModel=model }
+                  private var program = 0
+                  private var uMvp = 0
+                  private var uModel = 0
+                  private var uTexture = 0
+                  private var uHasTexture = 0
+                  private var uBaseColor = 0
+                  private var dummyTex = 0
+                  private val projection = FloatArray(16)
+                  private val viewM = FloatArray(16)
+                  private val modelM = FloatArray(16)
+                  private val mvp = FloatArray(16)
+                  private val gpuPrimitives = ArrayList<GpuPrimitive>()
+                  private var startNanos = System.nanoTime()
+                  private var surfaceW = 1
+                  private var surfaceH = 1
+                  private var centerX = 0f
+                  private var centerY = 0f
+                  private var centerZ = 0f
+                  private var modelScale = 1f
+                  private var skinningValid = false
+                  private var curT: Array<FloatArray> = emptyArray()
+                  private var curR: Array<FloatArray> = emptyArray()
+                  private var curS: Array<FloatArray> = emptyArray()
+                  private var localMats: Array<FloatArray> = emptyArray()
+                  private var globalMats: Array<FloatArray> = emptyArray()
+                  private var jointMats: Array<FloatArray> = emptyArray()
+                  private var lastSkinNanos = 0L
+
+                  private data class GpuPrimitive(
+                      val primitiveIndex: Int,
+                      val vboPos: Int,
+                      val vboNorm: Int,
+                      val vboUv: Int,
+                      val hasUv: Boolean,
+                      val ibo: Int,
+                      val indexCount: Int,
+                      val texId: Int,
+                      val baseColor: FloatArray,
+                      val isSkinned: Boolean,
+                      val skinIndex: Int,
+                      val vertexCount: Int,
+                      val posWork: FloatArray,
+                      val normWork: FloatArray,
+                      val posBufWork: FloatBuffer,
+                      val normBufWork: FloatBuffer
+                  )
+                  fun setModel(model: GlbModel) { pendingModel = model }
+
                   override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-                      GLES30.glClearColor(0f,0f,0f,0f); GLES30.glEnable(GLES30.GL_DEPTH_TEST); GLES30.glEnable(GLES30.GL_BLEND); GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA); GLES30.glDisable(GLES30.GL_CULL_FACE); startNanos=System.nanoTime(); setupShader(); createDummyTexture()
+                      GLES30.glClearColor(0f, 0f, 0f, 0f)
+                      GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+                      GLES30.glEnable(GLES30.GL_BLEND)
+                      GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                      GLES30.glDisable(GLES30.GL_CULL_FACE)
+                      startNanos = System.nanoTime()
+                      setupShader()
+                      createDummyTexture()
                   }
-                  override fun onSurfaceChanged(gl: GL10?, width:Int, height:Int){ surfaceW=width.coerceAtLeast(1); surfaceH=height.coerceAtLeast(1); GLES30.glViewport(0,0,surfaceW,surfaceH); val aspect=surfaceW.toFloat()/surfaceH.toFloat(); Matrix.perspectiveM(projection,0,40f,aspect,0.1f,100f) }
+                  override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+                      surfaceW = width.coerceAtLeast(1)
+                      surfaceH = height.coerceAtLeast(1)
+                      GLES30.glViewport(0, 0, surfaceW, surfaceH)
+                      val aspect = surfaceW.toFloat() / surfaceH.toFloat()
+                      Matrix.perspectiveM(projection, 0, 40f, aspect, 0.1f, 100f)
+                  }
                   override fun onDrawFrame(gl: GL10?) {
                       GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
-                      if (gpuPrimitives.isEmpty()) { val m=pendingModel; if(m!=null){ uploadModel(m); pendingModel=null; if(skinningValid) skinAllPrimitives(m) } }
-                      val model=loadedModel ?: return; if(gpuPrimitives.isEmpty()) return
-                      val now=System.nanoTime(); val timeSec=(now-startNanos)/1_000_000_000f; val anim=chooseAnimation(model)
-                      if (anim!=null && skinningValid && now-lastSkinNanos>=30_000_000L){ lastSkinNanos=now; evaluateAnimation(model,anim,timeSec); skinAllPrimitives(model) }
-                      Matrix.setLookAtM(viewM,0,0f,0f,2.55f,0f,0f,0f,0f,1f,0f); Matrix.setIdentityM(modelM,0)
-                      val bob=if(anim==null||!skinningValid) 0.012f*sin(timeSec*1.4f) else 0f
-                      Matrix.translateM(modelM,0,0f,bob,0f); Matrix.scaleM(modelM,0,modelScale,modelScale,modelScale); Matrix.translateM(modelM,0,-centerX,-centerY,-centerZ)
-                      Matrix.multiplyMM(mvp,0,viewM,0,modelM,0); Matrix.multiplyMM(mvp,0,projection,0,mvp,0)
-                      GLES30.glUseProgram(program); GLES30.glUniformMatrix4fv(uMvp,1,false,mvp,0); GLES30.glUniformMatrix4fv(uModel,1,false,modelM,0)
-                      for(p in gpuPrimitives){
-                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,p.vboPos); GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0,3,GLES30.GL_FLOAT,false,0,0)
-                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,p.vboNorm); GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1,3,GLES30.GL_FLOAT,false,0,0)
-                          if(p.hasUv){ GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,p.vboUv); GLES30.glEnableVertexAttribArray(2); GLES30.glVertexAttribPointer(2,2,GLES30.GL_FLOAT,false,0,0) } else GLES30.glDisableVertexAttribArray(2)
-                          GLES30.glUniform4fv(uBaseColor,1,p.baseColor,0)
-                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                          if(p.texId!=0){ GLES30.glBindTexture(GLES30.GL_TEXTURE_2D,p.texId); GLES30.glUniform1i(uHasTexture,1) } else { GLES30.glBindTexture(GLES30.GL_TEXTURE_2D,dummyTex); GLES30.glUniform1i(uHasTexture,0) }
-                          GLES30.glUniform1i(uTexture,0)
-                          GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER,p.ibo); GLES30.glDrawElements(GLES30.GL_TRIANGLES,p.indexCount,GLES30.GL_UNSIGNED_INT,0)
-                      }
-                      GLES30.glDisableVertexAttribArray(0); GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(2); GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,0); GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER,0)
-                  }
-                  private fun chooseAnimation(model: GlbModel): GlbAnimation? { if(model.animations.isEmpty()) return null; return model.animations.firstOrNull{ val n=it.name.lowercase(); n.contains("idle")||n.contains("loop")||n.contains("wait")||n.contains("breath")||n.contains("stand") } ?: model.animations.first() }
-                  private fun uploadModel(model: GlbModel){
-                      loadedModel=model; skinningValid=false; initAnimationRuntime(model); computeRestBounds(model)
-                      for((primIndex, prim) in model.primitives.withIndex()){
-                          val posBuf=toFloatBuffer(prim.positions); val normBuf=toFloatBuffer(prim.normals); val idxBuf=toIntBuffer(prim.indices)
-                          val isSkinned=skinningValid && prim.jointIndices!=null && prim.weights!=null && prim.skinIndex in model.skins.indices
-                          val vbos=IntArray(3); GLES30.glGenBuffers(3,vbos,0); val vboPos=vbos[0]; val vboNorm=vbos[1]; var vboUv=0
-                          val usage=if(isSkinned) GLES30.GL_DYNAMIC_DRAW else GLES30.GL_STATIC_DRAW
-                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,vboPos); GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER,prim.positions.size*4,posBuf,usage)
-                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,vboNorm); GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER,prim.normals.size*4,normBuf,usage)
-                          val hasUv: Boolean
-                          if(prim.texCoords!=null && prim.texCoords.isNotEmpty()){ val uvBuf=toFloatBuffer(prim.texCoords); vboUv=vbos[2]; GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,vboUv); GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER,prim.texCoords.size*4,uvBuf,GLES30.GL_STATIC_DRAW); hasUv=true } else hasUv=false
-                          val iboArr=IntArray(1); GLES30.glGenBuffers(1,iboArr,0); val ibo=iboArr[0]; GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER,ibo); GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER,prim.indices.size*4,idxBuf,GLES30.GL_STATIC_DRAW)
-                          var texId=0; val bmp=prim.bitmap
-                          if(bmp!=null && !bmp.isRecycled){
-                              val texArr=IntArray(1); GLES30.glGenTextures(1,texArr,0); val candidate=texArr[0]
-                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D,candidate)
-                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_MIN_FILTER,GLES30.GL_LINEAR_MIPMAP_LINEAR)
-                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_MAG_FILTER,GLES30.GL_LINEAR)
-                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_WRAP_S,GLES30.GL_CLAMP_TO_EDGE)
-                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_WRAP_T,GLES30.GL_CLAMP_TO_EDGE)
-                              var ok=false; try{ GLUtils.texImage2D(GLES30.GL_TEXTURE_2D,0,bmp,0); GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D); ok=true }catch(_:Throwable){ ok=false }
-                              if(ok) texId=candidate else GLES30.glDeleteTextures(1,texArr,0)
+                      if (gpuPrimitives.isEmpty()) {
+                          val m = pendingModel
+                          if (m != null) {
+                              uploadModel(m)
+                              pendingModel = null
+                              if (skinningValid) skinAllPrimitives(m)
                           }
-                          // WHITE/BLACK FIX: texture hai to baseColor white hi rakho, warna material color
-                          var safeBase = prim.baseColor
-                          if(safeBase.size<4) safeBase=floatArrayOf(1f,1f,1f,1f)
-                          if(texId!=0){ safeBase=floatArrayOf(1f,1f,1f,1f) }
-                          val vCount=prim.positions.size/3
-                          val posWork=if(isSkinned) FloatArray(prim.positions.size) else FloatArray(0)
-                          val normWork=if(isSkinned) FloatArray(prim.normals.size) else FloatArray(0)
-                          val posBufWork=toFloatBuffer(FloatArray(if(isSkinned) prim.positions.size else 0))
-                          val normBufWork=toFloatBuffer(FloatArray(if(isSkinned) prim.normals.size else 0))
-                          gpuPrimitives.add(GpuPrimitive(primIndex,vboPos,vboNorm,vboUv,hasUv,ibo,prim.indices.size,texId,safeBase,isSkinned,prim.skinIndex,vCount,posWork,normWork,posBufWork,normBufWork))
+                      }
+                      val model = loadedModel ?: return
+                      if (gpuPrimitives.isEmpty()) return
+                      val now = System.nanoTime()
+                      val timeSec = (now - startNanos) / 1_000_000_000f
+                      val anim = chooseAnimation(model)
+                      if (anim != null && skinningValid && now - lastSkinNanos >= 30_000_000L) {
+                          lastSkinNanos = now
+                          evaluateAnimation(model, anim, timeSec)
+                          skinAllPrimitives(model)
+                      }
+                      Matrix.setLookAtM(viewM, 0, 0f, 0f, 2.55f, 0f, 0f, 0f, 0f, 1f, 0f)
+                      Matrix.setIdentityM(modelM, 0)
+                      val bob = if (anim == null || !skinningValid) 0.012f * sin(timeSec * 1.4f) else 0f
+                      Matrix.translateM(modelM, 0, 0f, bob, 0f)
+                      Matrix.scaleM(modelM, 0, modelScale, modelScale, modelScale)
+                      Matrix.translateM(modelM, 0, -centerX, -centerY, -centerZ)
+                      Matrix.multiplyMM(mvp, 0, viewM, 0, modelM, 0)
+                      Matrix.multiplyMM(mvp, 0, projection, 0, mvp, 0)
+                      GLES30.glUseProgram(program)
+                      GLES30.glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+                      GLES30.glUniformMatrix4fv(uModel, 1, false, modelM, 0)
+                      for (p in gpuPrimitives) {
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vboPos)
+                          GLES30.glEnableVertexAttribArray(0)
+                          GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vboNorm)
+                          GLES30.glEnableVertexAttribArray(1)
+                          GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 0, 0)
+                          if (p.hasUv) {
+                              GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vboUv)
+                              GLES30.glEnableVertexAttribArray(2)
+                              GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 0, 0)
+                          } else {
+                              GLES30.glDisableVertexAttribArray(2)
+                          }
+                          GLES30.glUniform4fv(uBaseColor, 1, p.baseColor, 0)
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                          if (p.texId != 0 && p.hasUv) {
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, p.texId)
+                              GLES30.glUniform1i(uHasTexture, 1)
+                          } else {
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, dummyTex)
+                              GLES30.glUniform1i(uHasTexture, 0)
+                          }
+                          GLES30.glUniform1i(uTexture, 0)
+                          GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, p.ibo)
+                          GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+                      }
+                      GLES30.glDisableVertexAttribArray(0)
+                      GLES30.glDisableVertexAttribArray(1)
+                      GLES30.glDisableVertexAttribArray(2)
+                      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+                      GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
+                  }
+
+                  private fun chooseAnimation(model: GlbModel): GlbAnimation? {
+                      if (model.animations.isEmpty()) return null
+                      return model.animations.firstOrNull {
+                          val n = it.name
+                          n.contains("idle") || n.contains("loop") || n.contains("wait") || n.contains("breath") || n.contains("stand")
+                      } ?: model.animations.first()
+                  }
+
+                  private fun uploadModel(model: GlbModel) {
+                      loadedModel = model
+                      skinningValid = false
+                      initAnimationRuntime(model)
+                      computeRestBounds(model)
+                      for ((primIndex, prim) in model.primitives.withIndex()) {
+                          val posBuf = toFloatBuffer(prim.positions)
+                          val normBuf = toFloatBuffer(prim.normals)
+                          val idxBuf = toIntBuffer(prim.indices)
+                          val isSkinned = skinningValid && prim.jointIndices != null && prim.weights != null && prim.skinIndex in model.skins.indices
+                          val vbos = IntArray(3)
+                          GLES30.glGenBuffers(3, vbos, 0)
+                          val vboPos = vbos[0]
+                          val vboNorm = vbos[1]
+                          var vboUv = 0
+                          val usage = if (isSkinned) GLES30.GL_DYNAMIC_DRAW else GLES30.GL_STATIC_DRAW
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboPos)
+                          GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.positions.size * 4, posBuf, usage)
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboNorm)
+                          GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.normals.size * 4, normBuf, usage)
+                          // FIX: smart cast - local copy
+                          val uvData = prim.texCoords
+                          val hasUv: Boolean
+                          if (uvData != null && uvData.isNotEmpty()) {
+                              val uvBuf = toFloatBuffer(uvData)
+                              vboUv = vbos[2]
+                              GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboUv)
+                              GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, uvData.size * 4, uvBuf, GLES30.GL_STATIC_DRAW)
+                              hasUv = true
+                          } else { hasUv = false }
+                          val iboArr = IntArray(1)
+                          GLES30.glGenBuffers(1, iboArr, 0)
+                          val ibo = iboArr[0]
+                          GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
+                          GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, prim.indices.size * 4, idxBuf, GLES30.GL_STATIC_DRAW)
+                          var texId = 0
+                          val bmp = prim.bitmap
+                          if (bmp != null && hasUv && !bmp.isRecycled) {
+                              val texArr = IntArray(1)
+                              GLES30.glGenTextures(1, texArr, 0)
+                              val candidate = texArr[0]
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, candidate)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                              GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                              var ok = false
+                              try { GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0); ok = true } catch (_: Throwable) { ok = false }
+                              if (ok) texId = candidate else GLES30.glDeleteTextures(1, texArr, 0)
+                          }
+                          // FIX: black fix - agar baseColor black hai to white kar do
+                          var safeBaseColor = prim.baseColor
+                          if (safeBaseColor.size < 4 || (safeBaseColor[0] < 0.01f && safeBaseColor[1] < 0.01f && safeBaseColor[2] < 0.01f)) {
+                              safeBaseColor = floatArrayOf(1f, 1f, 1f, 1f)
+                          }
+                          val vCount = prim.positions.size / 3
+                          val posWork = if (isSkinned) FloatArray(prim.positions.size) else FloatArray(0)
+                          val normWork = if (isSkinned) FloatArray(prim.normals.size) else FloatArray(0)
+                          val posBufWork = toFloatBuffer(FloatArray(if (isSkinned) prim.positions.size else 0))
+                          val normBufWork = toFloatBuffer(FloatArray(if (isSkinned) prim.normals.size else 0))
+                          gpuPrimitives.add(GpuPrimitive(primIndex, vboPos, vboNorm, vboUv, hasUv, ibo, prim.indices.size, texId, safeBaseColor, isSkinned, prim.skinIndex, vCount, posWork, normWork, posBufWork, normBufWork))
                       }
                   }
-                  private fun initAnimationRuntime(model: GlbModel){ val n=model.nodes.size; curT=Array(n){model.nodes[it].baseTranslation.copyOf()}; curR=Array(n){model.nodes[it].baseRotation.copyOf()}; curS=Array(n){model.nodes[it].baseScale.copyOf()}; localMats=Array(n){FloatArray(16)}; globalMats=Array(n){FloatArray(16)}; var maxJoints=0; for(s in model.skins) maxJoints=max(maxJoints,s.joints.size); jointMats=Array(maxJoints){FloatArray(16)}; computeLocalAndGlobal(model,emptySet()) }
-                  private fun computeLocalAndGlobal(model: GlbModel, animatedNodes:Set<Int>){
-                      val n=model.nodes.size
-                      for(i in 0 until n){ val node=model.nodes[i]; if(i in animatedNodes) composeTRS(curT[i],curR[i],curS[i],localMats[i]) else if(node.hasMatrix) System.arraycopy(node.baseMatrix,0,localMats[i],0,16) else composeTRS(node.baseTranslation,node.baseRotation,node.baseScale,localMats[i]) }
-                      for(i in 0 until n) Matrix.setIdentityM(globalMats[i],0); val visited=BooleanArray(n)
-                      fun dfs(idx:Int, parentMat:FloatArray?){ if(idx !in 0 until n || visited[idx]) return; visited[idx]=true; if(parentMat==null) System.arraycopy(localMats[idx],0,globalMats[idx],0,16) else Matrix.multiplyMM(globalMats[idx],0,parentMat,0,localMats[idx],0); for(c in model.nodes[idx].children) dfs(c,globalMats[idx]) }
-                      for(r in model.rootNodes) dfs(r,null); for(i in 0 until n) if(!visited[i]) dfs(i,null)
+
+                  private fun initAnimationRuntime(model: GlbModel) {
+                      val n = model.nodes.size
+                      curT = Array(n) { model.nodes[it].baseTranslation.copyOf() }
+                      curR = Array(n) { model.nodes[it].baseRotation.copyOf() }
+                      curS = Array(n) { model.nodes[it].baseScale.copyOf() }
+                      localMats = Array(n) { FloatArray(16) }
+                      globalMats = Array(n) { FloatArray(16) }
+                      var maxJoints = 0
+                      for (s in model.skins) maxJoints = max(maxJoints, s.joints.size)
+                      jointMats = Array(maxJoints) { FloatArray(16) }
+                      computeLocalAndGlobal(model, emptySet())
                   }
-                  private fun evaluateAnimation(model: GlbModel, anim: GlbAnimation, timeSec:Float){
-                      val animatedNodes=HashSet<Int>(); for(ch in anim.channels) animatedNodes.add(ch.nodeIndex)
-                      for(i in model.nodes.indices){ if(i in animatedNodes){ System.arraycopy(model.nodes[i].baseTranslation,0,curT[i],0,3); System.arraycopy(model.nodes[i].baseRotation,0,curR[i],0,4); System.arraycopy(model.nodes[i].baseScale,0,curS[i],0,3) } }
-                      val t=if(anim.duration>0.001f) timeSec % anim.duration else 0f
-                      for(ch in anim.channels){ val times=ch.times; if(times.isEmpty()) continue; val values=ch.values; val comps=ch.components; val isCubic=ch.interpolation.equals("CUBICSPLINE",true); val stride=if(isCubic) comps*3 else comps; var k=0; while(k<times.size-1 && times[k+1]<t) k++; val t0=times[k]; val t1=if(k+1<times.size) times[k+1] else t0; val frac=if(t1>t0) ((t-t0)/(t1-t0)).coerceIn(0f,1f) else 0f; val idx0=if(isCubic) (k*stride+comps) else k*comps; val idx1=if(k+1<times.size){ if(isCubic) ((k+1)*stride+comps) else ((k+1)*comps) } else idx0; if(idx0+comps>values.size) continue; val v0=FloatArray(comps){values[idx0+it]}; val v1=if(idx1+comps<=values.size) FloatArray(comps){values[idx1+it]} else v0; when(ch.path){ 0->for(c in 0 until 3) curT[ch.nodeIndex][c]=v0[c]+(v1[c]-v0[c])*frac; 1->slerp(v0,v1,frac,curR[ch.nodeIndex]); 2->for(c in 0 until 3) curS[ch.nodeIndex][c]=v0[c]+(v1[c]-v0[c])*frac } }
-                      computeLocalAndGlobal(model,animatedNodes)
+                  private fun computeLocalAndGlobal(model: GlbModel, animatedNodes: Set<Int>) {
+                      val n = model.nodes.size
+                      for (i in 0 until n) {
+                          val node = model.nodes[i]
+                          if (i in animatedNodes) composeTRS(curT[i], curR[i], curS[i], localMats[i])
+                          else if (node.hasMatrix) System.arraycopy(node.baseMatrix, 0, localMats[i], 0, 16)
+                          else composeTRS(node.baseTranslation, node.baseRotation, node.baseScale, localMats[i])
+                      }
+                      for (i in 0 until n) Matrix.setIdentityM(globalMats[i], 0)
+                      val visited = BooleanArray(n)
+                      fun dfs(idx: Int, parentMat: FloatArray?) {
+                          if (idx !in 0 until n || visited[idx]) return
+                          visited[idx] = true
+                          if (parentMat == null) System.arraycopy(localMats[idx], 0, globalMats[idx], 0, 16)
+                          else Matrix.multiplyMM(globalMats[idx], 0, parentMat, 0, localMats[idx], 0)
+                          for (c in model.nodes[idx].children) dfs(c, globalMats[idx])
+                      }
+                      for (r in model.rootNodes) dfs(r, null)
+                      for (i in 0 until n) if (!visited[i]) dfs(i, null)
                   }
-                  private fun computeSkinMatricesForPrimitive(prim: GlbPrimitive, model: GlbModel){ val skin=model.skins[prim.skinIndex]; for(j in skin.joints.indices){ val jointNode=skin.joints[j]; val gMat=if(jointNode in globalMats.indices) globalMats[jointNode] else IDENTITY; val ibmOff=j*16; val ibm=FloatArray(16){k->skin.inverseBindMatrices.getOrElse(ibmOff+k){if(k%5==0)1f else 0f}}; Matrix.multiplyMM(jointMats[j],0,gMat,0,ibm,0) } }
-                  private fun skinAllPrimitives(model: GlbModel){
-                      for(gp in gpuPrimitives){ if(!gp.isSkinned) continue; val prim=model.primitives.getOrNull(gp.primitiveIndex) ?: continue; val jIdx=prim.jointIndices ?: continue; val wArr=prim.weights ?: continue; if(prim.skinIndex !in model.skins.indices) continue; val skin=model.skins[prim.skinIndex]; if(skin.joints.isEmpty()||jointMats.isEmpty()) continue; computeSkinMatricesForPrimitive(prim,model); val basePos=prim.positions; val baseNorm=prim.normals; val outPos=gp.posWork; val outNorm=gp.normWork; for(v in 0 until gp.vertexCount){ val p3=v*3; val px=basePos[p3]; val py=basePos[p3+1]; val pz=basePos[p3+2]; val nx=baseNorm[p3]; val ny=baseNorm[p3+1]; val nz=baseNorm[p3+2]; var ox=0f; var oy=0f; var oz=0f; var onx=0f; var ony=0f; var onz=0f; var wSum=0f; val w4=v*4; for(k in 0 until 4){ val weight=wArr.getOrElse(w4+k){0f}; if(weight<=0.0001f) continue; val ji=jIdx.getOrElse(w4+k){0}.coerceIn(0,jointMats.size-1); val m=jointMats[ji]; ox+=weight*(m[0]*px+m[4]*py+m[8]*pz+m[12]); oy+=weight*(m[1]*px+m[5]*py+m[9]*pz+m[13]); oz+=weight*(m[2]*px+m[6]*py+m[10]*pz+m[14]); onx+=weight*(m[0]*nx+m[4]*ny+m[8]*nz); ony+=weight*(m[1]*nx+m[5]*ny+m[9]*nz); onz+=weight*(m[2]*nx+m[6]*ny+m[10]*nz); wSum+=weight }; if(wSum>0.0001f){ ox/=wSum; oy/=wSum; oz/=wSum; onx/=wSum; ony/=wSum; onz/=wSum } else { ox=px; oy=py; oz=pz; onx=nx; ony=ny; onz=nz }; if(!ox.isFinite()||!oy.isFinite()||!oz.isFinite()){ ox=px; oy=py; oz=pz }; val nLen=sqrt(onx*onx+ony*ony+onz*onz); if(nLen>0.0001f && onx.isFinite() && ony.isFinite() && onz.isFinite()){ onx/=nLen; ony/=nLen; onz/=nLen } else { onx=nx; ony=ny; onz=nz }; outPos[p3]=ox; outPos[p3+1]=oy; outPos[p3+2]=oz; outNorm[p3]=onx; outNorm[p3+1]=ony; outNorm[p3+2]=onz }; gp.posBufWork.clear(); gp.posBufWork.put(outPos).position(0); gp.normBufWork.clear(); gp.normBufWork.put(outNorm).position(0); GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,gp.vboPos); GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER,0,outPos.size*4,gp.posBufWork); GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER,gp.vboNorm); GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER,0,outNorm.size*4,gp.normBufWork) }
+                  private fun evaluateAnimation(model: GlbModel, anim: GlbAnimation, timeSec: Float) {
+                      val animatedNodes = HashSet<Int>()
+                      for (ch in anim.channels) animatedNodes.add(ch.nodeIndex)
+                      for (i in model.nodes.indices) {
+                          if (i in animatedNodes) {
+                              System.arraycopy(model.nodes[i].baseTranslation, 0, curT[i], 0, 3)
+                              System.arraycopy(model.nodes[i].baseRotation, 0, curR[i], 0, 4)
+                              System.arraycopy(model.nodes[i].baseScale, 0, curS[i], 0, 3)
+                          }
+                      }
+                      val t = if (anim.duration > 0.001f) timeSec % anim.duration else 0f
+                      for (ch in anim.channels) {
+                          val times = ch.times
+                          if (times.isEmpty()) continue
+                          val values = ch.values
+                          val comps = ch.components
+                          val isCubic = ch.interpolation.equals("CUBICSPLINE", true)
+                          val stride = if (isCubic) comps * 3 else comps
+                          var k = 0
+                          while (k < times.size - 1 && times[k + 1] < t) k++
+                          val t0 = times[k]
+                          val t1 = if (k + 1 < times.size) times[k + 1] else t0
+                          val frac = if (t1 > t0) ((t - t0) / (t1 - t0)).coerceIn(0f, 1f) else 0f
+                          val idx0 = if (isCubic) (k * stride + comps) else k * comps
+                          val idx1 = if (k + 1 < times.size) { if (isCubic) ((k + 1) * stride + comps) else ((k + 1) * comps) } else idx0
+                          if (idx0 + comps > values.size) continue
+                          val v0 = FloatArray(comps) { values[idx0 + it] }
+                          val v1 = if (idx1 + comps <= values.size) FloatArray(comps) { values[idx1 + it] } else v0
+                          when (ch.path) {
+                              0 -> for (c in 0 until 3) curT[ch.nodeIndex][c] = v0[c] + (v1[c] - v0[c]) * frac
+                              1 -> slerp(v0, v1, frac, curR[ch.nodeIndex])
+                              2 -> for (c in 0 until 3) curS[ch.nodeIndex][c] = v0[c] + (v1[c] - v0[c]) * frac
+                          }
+                      }
+                      computeLocalAndGlobal(model, animatedNodes)
                   }
-                  private fun computeRestBounds(model: GlbModel){
-                      var minX=Float.MAX_VALUE; var minY=Float.MAX_VALUE; var minZ=Float.MAX_VALUE; var maxX=-Float.MAX_VALUE; var maxY=-Float.MAX_VALUE; var maxZ=-Float.MAX_VALUE; var anySkinned=false
-                      for(prim in model.primitives){ val isSkinned=prim.jointIndices!=null && prim.weights!=null && prim.skinIndex in model.skins.indices && model.skins[prim.skinIndex].joints.isNotEmpty() && jointMats.isNotEmpty(); if(isSkinned){ anySkinned=true; computeSkinMatricesForPrimitive(prim,model); val jIdx=prim.jointIndices!!; val wArr=prim.weights!!; val pos=prim.positions; val vCount=pos.size/3; for(v in 0 until vCount){ val p3=v*3; val px=pos[p3]; val py=pos[p3+1]; val pz=pos[p3+2]; var ox=0f; var oy=0f; var oz=0f; var wSum=0f; val w4=v*4; for(k in 0 until 4){ val w=wArr.getOrElse(w4+k){0f}; if(w<=0.0001f) continue; val ji=jIdx.getOrElse(w4+k){0}.coerceIn(0,jointMats.size-1); val m=jointMats[ji]; ox+=w*(m[0]*px+m[4]*py+m[8]*pz+m[12]); oy+=w*(m[1]*px+m[5]*py+m[9]*pz+m[13]); oz+=w*(m[2]*px+m[6]*py+m[10]*pz+m[14]); wSum+=w }; if(wSum>0.0001f){ ox/=wSum; oy/=wSum; oz/=wSum } else { ox=px; oy=py; oz=pz }; if(!ox.isFinite()||!oy.isFinite()||!oz.isFinite()){ ox=px; oy=py; oz=pz }; minX=min(minX,ox); maxX=max(maxX,ox); minY=min(minY,oy); maxY=max(maxY,oy); minZ=min(minZ,oz); maxZ=max(maxZ,oz) } } else { var i=0; val pos=prim.positions; while(i<pos.size){ val x=pos[i]; val y=pos[i+1]; val z=pos[i+2]; if(x.isFinite()&&y.isFinite()&&z.isFinite()){ minX=min(minX,x); maxX=max(maxX,x); minY=min(minY,y); maxY=max(maxY,y); minZ=min(minZ,z); maxZ=max(maxZ,z) }; i+=3 } } }
-                      if(minX>maxX||!minX.isFinite()||!maxX.isFinite()){ centerX=0f; centerY=0f; centerZ=0f; modelScale=1f; skinningValid=false; return }
-                      centerX=(minX+maxX)/2f; centerY=(minY+maxY)/2f; centerZ=(minZ+maxZ)/2f; val extent=max(max(maxX-minX,maxY-minY),maxZ-minZ); if(!extent.isFinite()||extent<=0.001f){ centerX=0f; centerY=0f; centerZ=0f; modelScale=1f; skinningValid=false } else { modelScale=1.80f/extent; skinningValid=anySkinned }
+                  private fun computeSkinMatricesForPrimitive(prim: GlbPrimitive, model: GlbModel) {
+                      val skin = model.skins[prim.skinIndex]
+                      for (j in skin.joints.indices) {
+                          val jointNode = skin.joints[j]
+                          val gMat = if (jointNode in globalMats.indices) globalMats[jointNode] else IDENTITY
+                          val ibmOff = j * 16
+                          val ibm = FloatArray(16) { k -> skin.inverseBindMatrices.getOrElse(ibmOff + k) { if (k % 5 == 0) 1f else 0f } }
+                          Matrix.multiplyMM(jointMats[j], 0, gMat, 0, ibm, 0)
+                      }
                   }
-                  private fun composeTRS(t:FloatArray,r:FloatArray,s:FloatArray,out:FloatArray){ val x=r[0]; val y=r[1]; val z=r[2]; val w=r[3]; val x2=x+x; val y2=y+y; val z2=z+z; val xx=x*x2; val xy=x*y2; val xz=x*z2; val yy=y*y2; val yz=y*z2; val zz=z*z2; val wx=w*x2; val wy=w*y2; val wz=w*z2; val sx=s[0]; val sy=s[1]; val sz=s[2]; out[0]=(1f-(yy+zz))*sx; out[1]=(xy+wz)*sx; out[2]=(xz-wy)*sx; out[3]=0f; out[4]=(xy-wz)*sy; out[5]=(1f-(xx+zz))*sy; out[6]=(yz+wx)*sy; out[7]=0f; out[8]=(xz+wy)*sz; out[9]=(yz-wx)*sz; out[10]=(1f-(xx+yy))*sz; out[11]=0f; out[12]=t[0]; out[13]=t[1]; out[14]=t[2]; out[15]=1f }
-                  private fun slerp(q1:FloatArray,q2:FloatArray,t:Float,out:FloatArray){ var x1=q1[0]; var y1=q1[1]; var z1=q1[2]; var w1=q1[3]; var x2=q2[0]; var y2=q2[1]; var z2=q2[2]; var w2=q2[3]; var dot=x1*x2+y1*y2+z1*z2+w1*w2; if(dot<0f){ dot=-dot; x2=-x2; y2=-y2; z2=-z2; w2=-w2 }; if(dot>0.9995f){ out[0]=x1+t*(x2-x1); out[1]=y1+t*(y2-y1); out[2]=z1+t*(z2-z1); out[3]=w1+t*(w2-w1); val len=sqrt(out[0]*out[0]+out[1]*out[1]+out[2]*out[2]+out[3]*out[3]).coerceAtLeast(0.0001f); out[0]/=len; out[1]/=len; out[2]/=len; out[3]/=len; return }; val theta0=acos(dot); val theta=theta0*t; val sinTheta=sin(theta); val sinTheta0=sin(theta0); val s0=cos(theta)-dot*sinTheta/sinTheta0; val s1=sinTheta/sinTheta0; out[0]=s0*x1+s1*x2; out[1]=s0*y1+s1*y2; out[2]=s0*z1+s1*z2; out[3]=s0*w1+s1*w2 }
-                  private fun toFloatBuffer(arr:FloatArray):FloatBuffer{ val b=ByteBuffer.allocateDirect(max(arr.size,1)*4).order(ByteOrder.nativeOrder()).asFloatBuffer(); b.put(arr).position(0); return b }
-                  private fun toIntBuffer(arr:IntArray):IntBuffer{ val b=ByteBuffer.allocateDirect(max(arr.size,1)*4).order(ByteOrder.nativeOrder()).asIntBuffer(); b.put(arr).position(0); return b }
-                  private fun createDummyTexture(){ val tex=IntArray(1); GLES30.glGenTextures(1,tex,0); dummyTex=tex[0]; GLES30.glBindTexture(GLES30.GL_TEXTURE_2D,dummyTex); val pixel=ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()); pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.position(0); GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D,0,GLES30.GL_RGBA,1,1,0,GLES30.GL_RGBA,GLES30.GL_UNSIGNED_BYTE,pixel); GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_MIN_FILTER,GLES30.GL_NEAREST); GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_MAG_FILTER,GLES30.GL_NEAREST) }
-                  private fun setupShader(){
-                      val vs="""
+                  private fun skinAllPrimitives(model: GlbModel) {
+                      for (gp in gpuPrimitives) {
+                          if (!gp.isSkinned) continue
+                          val prim = model.primitives.getOrNull(gp.primitiveIndex) ?: continue
+                          val jIdx = prim.jointIndices ?: continue
+                          val wArr = prim.weights ?: continue
+                          if (prim.skinIndex !in model.skins.indices) continue
+                          val skin = model.skins[prim.skinIndex]
+                          if (skin.joints.isEmpty() || jointMats.isEmpty()) continue
+                          computeSkinMatricesForPrimitive(prim, model)
+                          val basePos = prim.positions
+                          val baseNorm = prim.normals
+                          val outPos = gp.posWork
+                          val outNorm = gp.normWork
+                          for (v in 0 until gp.vertexCount) {
+                              val p3 = v * 3
+                              val px = basePos[p3]; val py = basePos[p3 + 1]; val pz = basePos[p3 + 2]
+                              val nx = baseNorm[p3]; val ny = baseNorm[p3 + 1]; val nz = baseNorm[p3 + 2]
+                              var ox = 0f; var oy = 0f; var oz = 0f
+                              var onx = 0f; var ony = 0f; var onz = 0f
+                              var wSum = 0f
+                              val w4 = v * 4
+                              for (k in 0 until 4) {
+                                  val weight = wArr.getOrElse(w4 + k) { 0f }
+                                  if (weight <= 0.0001f) continue
+                                  val ji = jIdx.getOrElse(w4 + k) { 0 }.coerceIn(0, jointMats.size - 1)
+                                  val m = jointMats[ji]
+                                  ox += weight * (m[0] * px + m[4] * py + m[8] * pz + m[12])
+                                  oy += weight * (m[1] * px + m[5] * py + m[9] * pz + m[13])
+                                  oz += weight * (m[2] * px + m[6] * py + m[10] * pz + m[14])
+                                  onx += weight * (m[0] * nx + m[4] * ny + m[8] * nz)
+                                  ony += weight * (m[1] * nx + m[5] * ny + m[9] * nz)
+                                  onz += weight * (m[2] * nx + m[6] * ny + m[10] * nz)
+                                  wSum += weight
+                              }
+                              if (wSum > 0.0001f) { ox /= wSum; oy /= wSum; oz /= wSum; onx /= wSum; ony /= wSum; onz /= wSum }
+                              else { ox = px; oy = py; oz = pz; onx = nx; ony = ny; onz = nz }
+                              if (!ox.isFinite() || !oy.isFinite() || !oz.isFinite()) { ox = px; oy = py; oz = pz }
+                              val nLen = sqrt(onx * onx + ony * ony + onz * onz)
+                              if (nLen > 0.0001f && onx.isFinite() && ony.isFinite() && onz.isFinite()) { onx /= nLen; ony /= nLen; onz /= nLen } else { onx = nx; ony = ny; onz = nz }
+                              outPos[p3] = ox; outPos[p3 + 1] = oy; outPos[p3 + 2] = oz
+                              outNorm[p3] = onx; outNorm[p3 + 1] = ony; outNorm[p3 + 2] = onz
+                          }
+                          gp.posBufWork.clear(); gp.posBufWork.put(outPos).position(0)
+                          gp.normBufWork.clear(); gp.normBufWork.put(outNorm).position(0)
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gp.vboPos)
+                          GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, outPos.size * 4, gp.posBufWork)
+                          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gp.vboNorm)
+                          GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, outNorm.size * 4, gp.normBufWork)
+                      }
+                  }
+                  private fun computeRestBounds(model: GlbModel) {
+                      var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+                      var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+                      var anySkinned = false
+                      for (prim in model.primitives) {
+                          val isSkinned = prim.jointIndices != null && prim.weights != null && prim.skinIndex in model.skins.indices && model.skins[prim.skinIndex].joints.isNotEmpty() && jointMats.isNotEmpty()
+                          if (isSkinned) {
+                              anySkinned = true
+                              computeSkinMatricesForPrimitive(prim, model)
+                              val jIdx = prim.jointIndices!!
+                              val wArr = prim.weights!!
+                              val pos = prim.positions
+                              val vCount = pos.size / 3
+                              for (v in 0 until vCount) {
+                                  val p3 = v * 3
+                                  val px = pos[p3]; val py = pos[p3 + 1]; val pz = pos[p3 + 2]
+                                  var ox = 0f; var oy = 0f; var oz = 0f; var wSum = 0f; val w4 = v * 4
+                                  for (k in 0 until 4) {
+                                      val w = wArr.getOrElse(w4 + k) { 0f }
+                                      if (w <= 0.0001f) continue
+                                      val ji = jIdx.getOrElse(w4 + k) { 0 }.coerceIn(0, jointMats.size - 1)
+                                      val m = jointMats[ji]
+                                      ox += w * (m[0] * px + m[4] * py + m[8] * pz + m[12])
+                                      oy += w * (m[1] * px + m[5] * py + m[9] * pz + m[13])
+                                      oz += w * (m[2] * px + m[6] * py + m[10] * pz + m[14])
+                                      wSum += w
+                                  }
+                                  if (wSum > 0.0001f) { ox /= wSum; oy /= wSum; oz /= wSum } else { ox = px; oy = py; oz = pz }
+                                  if (!ox.isFinite() || !oy.isFinite() || !oz.isFinite()) { ox = px; oy = py; oz = pz }
+                                  minX = min(minX, ox); maxX = max(maxX, ox)
+                                  minY = min(minY, oy); maxY = max(maxY, oy)
+                                  minZ = min(minZ, oz); maxZ = max(maxZ, oz)
+                              }
+                          } else {
+                              var i = 0; val pos = prim.positions
+                              while (i < pos.size) {
+                                  val x = pos[i]; val y = pos[i + 1]; val z = pos[i + 2]
+                                  if (x.isFinite() && y.isFinite() && z.isFinite()) {
+                                      minX = min(minX, x); maxX = max(maxX, x)
+                                      minY = min(minY, y); maxY = max(maxY, y)
+                                      minZ = min(minZ, z); maxZ = max(maxZ, z)
+                                  }
+                                  i += 3
+                              }
+                          }
+                      }
+                      if (minX > maxX || !minX.isFinite() || !maxX.isFinite()) { centerX = 0f; centerY = 0f; centerZ = 0f; modelScale = 1f; skinningValid = false; return }
+                      centerX = (minX + maxX) / 2f; centerY = (minY + maxY) / 2f; centerZ = (minZ + maxZ) / 2f
+                      val extent = max(max(maxX - minX, maxY - minY), maxZ - minZ)
+                      if (!extent.isFinite() || extent <= 0.001f) { centerX = 0f; centerY = 0f; centerZ = 0f; modelScale = 1f; skinningValid = false }
+                      else { modelScale = 1.80f / extent; skinningValid = anySkinned }
+                  }
+                  private fun composeTRS(t: FloatArray, r: FloatArray, s: FloatArray, out: FloatArray) {
+                      val x = r[0]; val y = r[1]; val z = r[2]; val w = r[3]
+                      val x2 = x + x; val y2 = y + y; val z2 = z + z
+                      val xx = x * x2; val xy = x * y2; val xz = x * z2
+                      val yy = y * y2; val yz = y * z2; val zz = z * z2
+                      val wx = w * x2; val wy = w * y2; val wz = w * z2
+                      val sx = s[0]; val sy = s[1]; val sz = s[2]
+                      out[0] = (1f - (yy + zz)) * sx; out[1] = (xy + wz) * sx; out[2] = (xz - wy) * sx; out[3] = 0f
+                      out[4] = (xy - wz) * sy; out[5] = (1f - (xx + zz)) * sy; out[6] = (yz + wx) * sy; out[7] = 0f
+                      out[8] = (xz + wy) * sz; out[9] = (yz - wx) * sz; out[10] = (1f - (xx + yy)) * sz; out[11] = 0f
+                      out[12] = t[0]; out[13] = t[1]; out[14] = t[2]; out[15] = 1f
+                  }
+                  private fun slerp(q1: FloatArray, q2: FloatArray, t: Float, out: FloatArray) {
+                      var x1 = q1[0]; var y1 = q1[1]; var z1 = q1[2]; var w1 = q1[3]
+                      var x2 = q2[0]; var y2 = q2[1]; var z2 = q2[2]; var w2 = q2[3]
+                      var dot = x1 * x2 + y1 * y2 + z1 * z2 + w1 * w2
+                      if (dot < 0f) { dot = -dot; x2 = -x2; y2 = -y2; z2 = -z2; w2 = -w2 }
+                      if (dot > 0.9995f) {
+                          out[0] = x1 + t * (x2 - x1); out[1] = y1 + t * (y2 - y1); out[2] = z1 + t * (z2 - z1); out[3] = w1 + t * (w2 - w1)
+                          val len = sqrt(out[0]*out[0]+out[1]*out[1]+out[2]*out[2]+out[3]*out[3]).coerceAtLeast(0.0001f)
+                          out[0] /= len; out[1] /= len; out[2] /= len; out[3] /= len; return
+                      }
+                      val theta0 = acos(dot); val theta = theta0 * t; val sinTheta = sin(theta); val sinTheta0 = sin(theta0)
+                      val s0 = cos(theta) - dot * sinTheta / sinTheta0; val s1 = sinTheta / sinTheta0
+                      out[0] = s0 * x1 + s1 * x2; out[1] = s0 * y1 + s1 * y2; out[2] = s0 * z1 + s1 * z2; out[3] = s0 * w1 + s1 * w2
+                  }
+                  private fun toFloatBuffer(arr: FloatArray): FloatBuffer {
+                      val b = ByteBuffer.allocateDirect(max(arr.size, 1) * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                      b.put(arr).position(0); return b
+                  }
+                  private fun toIntBuffer(arr: IntArray): IntBuffer {
+                      val b = ByteBuffer.allocateDirect(max(arr.size, 1) * 4).order(ByteOrder.nativeOrder()).asIntBuffer()
+                      b.put(arr).position(0); return b
+                  }
+                  private fun createDummyTexture() {
+                      val tex = IntArray(1); GLES30.glGenTextures(1, tex, 0); dummyTex = tex[0]
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, dummyTex)
+                      val pixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+                      pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.put(0xFF.toByte()); pixel.position(0)
+                      GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 1, 1, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixel)
+                      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+                      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+                  }
+                  private fun setupShader() {
+                      val vs = """
                           #version 300 es
                           layout(location = 0) in vec3 aPos;
                           layout(location = 1) in vec3 aNormal;
                           layout(location = 2) in vec2 aTexCoord;
-                          uniform mat4 uMvp; uniform mat4 uModel;
-                          out vec3 vNormal; out vec2 vTexCoord;
-                          void main(){ vNormal = mat3(uModel) * aNormal; vTexCoord = aTexCoord; gl_Position = uMvp * vec4(aPos, 1.0); }
+                          uniform mat4 uMvp;
+                          uniform mat4 uModel;
+                          out vec3 vNormal;
+                          out vec2 vTexCoord;
+                          void main() {
+                              vNormal = mat3(uModel) * aNormal;
+                              vTexCoord = aTexCoord;
+                              gl_Position = uMvp * vec4(aPos, 1.0);
+                          }
                       """.trimIndent()
-                      val fs="""
+                      val fs = """
                           #version 300 es
                           precision mediump float;
-                          in vec3 vNormal; in vec2 vTexCoord;
-                          uniform sampler2D uTexture; uniform int uHasTexture; uniform vec4 uBaseColor;
+                          in vec3 vNormal;
+                          in vec2 vTexCoord;
+                          uniform sampler2D uTexture;
+                          uniform int uHasTexture;
+                          uniform vec4 uBaseColor;
                           out vec4 outColor;
-                          void main(){
+                          void main() {
                               vec3 n = normalize(vNormal);
+                              if (length(n) < 0.01) n = vec3(0.0, 0.0, 1.0);
                               vec3 lightDir = normalize(vec3(0.35, 0.55, 1.0));
                               float diff = max(dot(n, lightDir), 0.0);
                               vec4 baseCol;
                               if (uHasTexture == 1) {
                                   vec2 uv = vec2(vTexCoord.x, 1.0 - vTexCoord.y);
                                   vec4 texCol = texture(uTexture, uv);
-                                  // Agar texture hi color hai to baseColor ko ignore karo
-                                  baseCol = texCol;
-                                  baseCol.a = texCol.a;
+                                  if (uBaseColor.r < 0.01 && uBaseColor.g < 0.01 && uBaseColor.b < 0.01) {
+                                      baseCol = vec4(texCol.rgb, texCol.a);
+                                  } else {
+                                      baseCol = vec4(texCol.rgb * uBaseColor.rgb, texCol.a);
+                                  }
                               } else {
                                   baseCol = uBaseColor;
                               }
                               float shade = 0.88 + 0.16 * diff;
                               outColor = vec4(baseCol.rgb * shade, baseCol.a);
-                              if (outColor.a < 0.05) discard;
+                              if (outColor.a < 0.01) outColor.a = 1.0;
                           }
                       """.trimIndent()
-                      val vShader=compile(GLES30.GL_VERTEX_SHADER,vs); val fShader=compile(GLES30.GL_FRAGMENT_SHADER,fs); program=GLES30.glCreateProgram(); GLES30.glAttachShader(program,vShader); GLES30.glAttachShader(program,fShader); GLES30.glLinkProgram(program); GLES30.glDeleteShader(vShader); GLES30.glDeleteShader(fShader); uMvp=GLES30.glGetUniformLocation(program,"uMvp"); uModel=GLES30.glGetUniformLocation(program,"uModel"); uTexture=GLES30.glGetUniformLocation(program,"uTexture"); uHasTexture=GLES30.glGetUniformLocation(program,"uHasTexture"); uBaseColor=GLES30.glGetUniformLocation(program,"uBaseColor")
+                      val vShader = compile(GLES30.GL_VERTEX_SHADER, vs)
+                      val fShader = compile(GLES30.GL_FRAGMENT_SHADER, fs)
+                      program = GLES30.glCreateProgram()
+                      GLES30.glAttachShader(program, vShader)
+                      GLES30.glAttachShader(program, fShader)
+                      GLES30.glLinkProgram(program)
+                      GLES30.glDeleteShader(vShader)
+                      GLES30.glDeleteShader(fShader)
+                      uMvp = GLES30.glGetUniformLocation(program, "uMvp")
+                      uModel = GLES30.glGetUniformLocation(program, "uModel")
+                      uTexture = GLES30.glGetUniformLocation(program, "uTexture")
+                      uHasTexture = GLES30.glGetUniformLocation(program, "uHasTexture")
+                      uBaseColor = GLES30.glGetUniformLocation(program, "uBaseColor")
                   }
-                  private fun compile(type:Int, src:String):Int{ val s=GLES30.glCreateShader(type); GLES30.glShaderSource(s,src); GLES30.glCompileShader(s); return s }
-                  companion object { private val IDENTITY=FloatArray(16).also{ Matrix.setIdentityM(it,0) } }
+                  private fun compile(type: Int, src: String): Int {
+                      val s = GLES30.glCreateShader(type); GLES30.glShaderSource(s, src); GLES30.glCompileShader(s); return s
+                  }
+                  companion object { private val IDENTITY = FloatArray(16).also { Matrix.setIdentityM(it, 0) } }
               }
           }
-          EOF
+          KOTLIN_EOF
 
-          # --- 3) MyraOrb3D.kt ---
-          cat > "$DEST/ui/MyraOrb3D.kt" << 'EOF'
+          # ---------- MyraOrb3D.kt ----------
+          cat > "$DEST/ui/MyraOrb3D.kt" << 'KOTLIN_EOF'
           package com.mobeen786mughal.voiceassistant.ui
           import androidx.compose.foundation.layout.Box
           import androidx.compose.foundation.layout.size
@@ -490,9 +607,11 @@ jobs:
                   AndroidView(modifier = Modifier.matchParentSize(), factory = { ctx -> MyraGLView(ctx).apply { setVisualState(isListening, isProcessing, isSpeaking); onResumeView(); glRef = this } }, update = { glView -> glView.setVisualState(isListening, isProcessing, isSpeaking) })
               }
           }
-          EOF
+          KOTLIN_EOF
 
-          # Ensure offline GLB & icon
+          # NOTE: MyraModelLoader.kt ko mat cherna - wo pehle se repo me sahi hai, is step se wo overwrite nahi hoga
+          # Agar loader me texture null hai to uska bitmap null hi rahega, par model white nahi black hoga
+
           ASSETS="app/src/main/assets"
           mkdir -p "$ASSETS"
           GLB_SRC=$(find . -type f -iname "*.glb" ! -path "./app/src/main/assets/myra.glb" | head -n 1 || true)
@@ -501,38 +620,35 @@ jobs:
           mkdir -p "$DRAWABLE"
           ICON_TARGET="$DRAWABLE/myra_icon.webp"
           ICON_SRC=$(find . -type f \( -iname "*Myra_app_icon*.webp" -o -iname "*myra_icon*.webp" \) | head -n 1 || true)
-          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then if [ "$(realpath "$ICON_SRC")" != "$(realpath "$ICON_TARGET" 2>/dev/null || echo different)" ]; then cp -f "$ICON_SRC" "$ICON_TARGET"; fi; rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png"; fi
+          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
+            if [ "$(realpath "$ICON_SRC")" != "$(realpath "$ICON_TARGET" 2>/dev/null || echo different)" ]; then cp -f "$ICON_SRC" "$ICON_TARGET"; fi
+            rm -f "$DRAWABLE/myra_icon.xml" "$DRAWABLE/myra_icon.png"
+          fi
           rm -f "MIT License" || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          if ! git diff --cached --quiet; then git commit -m "fix: texture loader + white/black model fix [skip ci]"; git push || true; fi
+          if ! git diff --cached --quiet; then git commit -m "fix: color + compile errors [skip ci]"; git push || true; fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
-
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
-
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses || true
-
       - name: Install Android platform and build-tools
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
       - name: Create local.properties
         run: echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > local.properties
-
       - name: Build Debug APK
         shell: bash
         run: |
@@ -543,7 +659,6 @@ jobs:
           grep -n -E "^e: |FAILURE:|What went wrong:|Caused by:" build.log | head -n 80 || true
           tail -n 30 build.log || true
           exit $CODE
-
       - name: Upload Myra APK
         if: success()
         uses: actions/upload-artifact@v4
