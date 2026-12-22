@@ -170,7 +170,6 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 skinAllPrimitives(model)
             }
 
-            // NO 360 spin. Keep original orientation.
             Matrix.setLookAtM(viewM, 0, 0f, 0f, 2.55f, 0f, 0f, 0f, 0f, 1f, 0f)
             Matrix.setIdentityM(modelM, 0)
             val bob = if (anim == null || !skinningValid) 0.012f * sin(timeSec * 1.4f) else 0f
@@ -301,7 +300,18 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                         GLES30.glDeleteTextures(1, texArr, 0)
                         texId = 0
                     }
-                    // DO NOT recycle bmp because model is cached for Overlay + HomeScreen!
+                }
+
+                // ===== FIX: BLACK MODEL FIX - Safe BaseColor =====
+                // Agar baseColor 0,0,0 hai to texture * 0 = BLACK ho jata hai
+                // Is liye usko WHITE kar do taake original texture color aaye
+                val safeBaseColor: FloatArray = run {
+                    val c = prim.baseColor
+                    if (c.size < 4 || (c[0] < 0.01f && c[1] < 0.01f && c[2] < 0.01f)) {
+                        floatArrayOf(1f, 1f, 1f, 1f)
+                    } else {
+                        floatArrayOf(c[0], c[1], c[2], if (c[3] <= 0.01f) 1f else c[3])
+                    }
                 }
 
                 val vCount = prim.positions.size / 3
@@ -320,7 +330,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                         ibo = ibo,
                         indexCount = prim.indices.size,
                         texId = texId,
-                        baseColor = prim.baseColor,
+                        baseColor = safeBaseColor,
                         isSkinned = isSkinned,
                         skinIndex = prim.skinIndex,
                         vertexCount = vCount,
@@ -688,7 +698,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 }
             """.trimIndent()
 
-            // Neutral bright lighting, correct V flip, original colors preserved
+            // FIXED: Bright lighting + Black baseColor safety + Alpha fix
             val fs = """
                 #version 300 es
                 precision mediump float;
@@ -700,14 +710,29 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 out vec4 outColor;
                 void main() {
                     vec3 n = normalize(vNormal);
+                    if (length(n) < 0.1) n = vec3(0.0, 0.0, 1.0);
                     vec3 lightDir = normalize(vec3(0.35, 0.55, 1.0));
                     float diff = max(dot(n, lightDir), 0.0);
                     vec4 baseCol;
                     if (uHasTexture == 1) {
                         vec2 uv = vec2(vTexCoord.x, 1.0 - vTexCoord.y);
-                        baseCol = texture(uTexture, uv) * uBaseColor;
+                        vec4 texCol = texture(uTexture, uv);
+                        // Agar baseColor black hai to sirf texture lo
+                        if (uBaseColor.r < 0.01 && uBaseColor.g < 0.01 && uBaseColor.b < 0.01) {
+                            baseCol = texCol;
+                        } else {
+                            baseCol = texCol * uBaseColor;
+                        }
+                        baseCol.a = texCol.a;
+                        // Agar texture bhi black / transparent hai to white dikhao taake pata chale
+                        if (baseCol.a < 0.01) baseCol.a = 1.0;
                     } else {
                         baseCol = uBaseColor;
+                        // Bina texture ke bhi black na ho
+                        if (baseCol.r < 0.01 && baseCol.g < 0.01 && baseCol.b < 0.01) {
+                            baseCol = vec4(0.85, 0.85, 0.9, 1.0);
+                        }
+                        if (baseCol.a < 0.01) baseCol.a = 1.0;
                     }
                     float shade = 0.88 + 0.16 * diff;
                     outColor = vec4(baseCol.rgb * shade, baseCol.a);
