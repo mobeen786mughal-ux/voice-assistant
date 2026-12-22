@@ -14,6 +14,7 @@ import java.util.concurrent.Executors
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.acos
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -35,8 +36,13 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
 
     private fun loadModelAsync(ctx: Context) {
         loader.execute {
-            val model = MyraModelLoader.loadFromAssets(ctx)
-            renderer.setModel(model)
+            try {
+                val model = MyraModelLoader.loadFromAssets(ctx)
+                renderer.setModel(model)
+            } catch (_: Throwable) {
+                val fallback = MyraModelLoader.generateSphereModel()
+                renderer.setModel(fallback)
+            }
         }
     }
 
@@ -81,13 +87,12 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
         private var surfaceW = 1
         private var surfaceH = 1
 
-        // Normalization / framing
         private var centerX = 0f
         private var centerY = 0f
         private var centerZ = 0f
         private var modelScale = 1f
+        private var skinningValid = false
 
-        // Animation runtime buffers
         private var curT: Array<FloatArray> = emptyArray()
         private var curR: Array<FloatArray> = emptyArray()
         private var curS: Array<FloatArray> = emptyArray()
@@ -95,10 +100,10 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
         private var globalMats: Array<FloatArray> = emptyArray()
         private var jointMats: Array<FloatArray> = emptyArray()
 
-        private var lastAnimNanos = 0L
         private var lastSkinNanos = 0L
 
         private data class GpuPrimitive(
+            val primitiveIndex: Int,
             val vboPos: Int,
             val vboNorm: Int,
             val vboUv: Int,
@@ -108,8 +113,6 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
             val texId: Int,
             val baseColor: FloatArray,
             val isSkinned: Boolean,
-            val jointIndices: IntArray?,
-            val weights: FloatArray?,
             val skinIndex: Int,
             val vertexCount: Int,
             val posWork: FloatArray,
@@ -127,6 +130,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
             GLES30.glEnable(GLES30.GL_BLEND)
             GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
             startNanos = System.nanoTime()
             setupShader()
             createDummyTexture()
@@ -137,8 +141,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
             surfaceH = height.coerceAtLeast(1)
             GLES30.glViewport(0, 0, surfaceW, surfaceH)
             val aspect = surfaceW.toFloat() / surfaceH.toFloat()
-            // Closer FOV/camera to fill the screen
-            Matrix.perspectiveM(projection, 0, 38f, aspect, 0.1f, 100f)
+            Matrix.perspectiveM(projection, 0, 40f, aspect, 0.1f, 100f)
         }
 
         override fun onDrawFrame(gl: GL10?) {
@@ -149,6 +152,9 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 if (m != null) {
                     uploadModel(m)
                     pendingModel = null
+                    if (skinningValid) {
+                        skinAllPrimitives(m)
+                    }
                 }
             }
             val model = loadedModel ?: return
@@ -156,19 +162,18 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
 
             val now = System.nanoTime()
             val timeSec = (now - startNanos) / 1_000_000_000f
-
-            // Advance skeletal animation if present (at ~30fps)
             val anim = chooseAnimation(model)
-            if (anim != null && now - lastSkinNanos >= 30_000_000L) {
+
+            if (anim != null && skinningValid && now - lastSkinNanos >= 30_000_000L) {
                 lastSkinNanos = now
                 evaluateAnimation(model, anim, timeSec)
                 skinAllPrimitives(model)
             }
 
-            // NO continuous spin. Keep original orientation, just tiny float bob.
+            // NO 360 spin. Keep original orientation.
             Matrix.setLookAtM(viewM, 0, 0f, 0f, 2.55f, 0f, 0f, 0f, 0f, 1f, 0f)
             Matrix.setIdentityM(modelM, 0)
-            val bob = if (anim == null) 0.025f * sin(timeSec * 1.5f) else 0f
+            val bob = if (anim == null || !skinningValid) 0.012f * sin(timeSec * 1.4f) else 0f
             Matrix.translateM(modelM, 0, 0f, bob, 0f)
             Matrix.scaleM(modelM, 0, modelScale, modelScale, modelScale)
             Matrix.translateM(modelM, 0, -centerX, -centerY, -centerZ)
@@ -200,7 +205,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 GLES30.glUniform4fv(uBaseColor, 1, p.baseColor, 0)
 
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                if (p.texId != 0) {
+                if (p.texId != 0 && p.hasUv) {
                     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, p.texId)
                     GLES30.glUniform1i(uHasTexture, 1)
                 } else {
@@ -222,23 +227,24 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
 
         private fun chooseAnimation(model: GlbModel): GlbAnimation? {
             if (model.animations.isEmpty()) return null
-            // Prefer idle/loop/breath animation if present
             return model.animations.firstOrNull {
-                it.name.contains("idle") || it.name.contains("loop") || it.name.contains("breath") || it.name.contains("wait")
+                val n = it.name
+                n.contains("idle") || n.contains("loop") || n.contains("wait") || n.contains("breath") || n.contains("stand")
             } ?: model.animations.first()
         }
 
         private fun uploadModel(model: GlbModel) {
             loadedModel = model
+            skinningValid = false
+
             initAnimationRuntime(model)
-            // Compute rest pose bounds for perfect centering & sizing
             computeRestBounds(model)
 
-            for (prim in model.primitives) {
+            for ((primIndex, prim) in model.primitives.withIndex()) {
                 val posBuf = toFloatBuffer(prim.positions)
                 val normBuf = toFloatBuffer(prim.normals)
                 val idxBuf = toIntBuffer(prim.indices)
-                val isSkinned = prim.jointIndices != null && prim.weights != null &&
+                val isSkinned = skinningValid && prim.jointIndices != null && prim.weights != null &&
                     prim.skinIndex in model.skins.indices
 
                 val vbos = IntArray(3)
@@ -247,12 +253,12 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 val vboNorm = vbos[1]
                 var vboUv = 0
 
-                val usagePos = if (isSkinned) GLES30.GL_DYNAMIC_DRAW else GLES30.GL_STATIC_DRAW
+                val usage = if (isSkinned) GLES30.GL_DYNAMIC_DRAW else GLES30.GL_STATIC_DRAW
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboPos)
-                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.positions.size * 4, posBuf, usagePos)
+                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.positions.size * 4, posBuf, usage)
 
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboNorm)
-                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.normals.size * 4, normBuf, usagePos)
+                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, prim.normals.size * 4, normBuf, usage)
 
                 val hasUv: Boolean
                 if (prim.texCoords != null && prim.texCoords.isNotEmpty()) {
@@ -273,29 +279,40 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
 
                 var texId = 0
                 val bmp = prim.bitmap
-                if (bmp != null) {
+                if (bmp != null && hasUv && !bmp.isRecycled) {
                     val texArr = IntArray(1)
                     GLES30.glGenTextures(1, texArr, 0)
-                    texId = texArr[0]
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+                    val candidate = texArr[0]
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, candidate)
                     GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
                     GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
                     GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
                     GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                    var ok = false
                     try {
                         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
-                    } catch (_: Throwable) {}
-                    try { bmp.recycle() } catch (_: Throwable) {}
+                        ok = true
+                    } catch (_: Throwable) {
+                        ok = false
+                    }
+                    if (ok) {
+                        texId = candidate
+                    } else {
+                        GLES30.glDeleteTextures(1, texArr, 0)
+                        texId = 0
+                    }
+                    // DO NOT recycle bmp because model is cached for Overlay + HomeScreen!
                 }
 
                 val vCount = prim.positions.size / 3
                 val posWork = if (isSkinned) FloatArray(prim.positions.size) else FloatArray(0)
                 val normWork = if (isSkinned) FloatArray(prim.normals.size) else FloatArray(0)
-                val posBufWork = if (isSkinned) toFloatBuffer(FloatArray(prim.positions.size)) else toFloatBuffer(FloatArray(0))
-                val normBufWork = if (isSkinned) toFloatBuffer(FloatArray(prim.normals.size)) else toFloatBuffer(FloatArray(0))
+                val posBufWork = toFloatBuffer(FloatArray(if (isSkinned) prim.positions.size else 0))
+                val normBufWork = toFloatBuffer(FloatArray(if (isSkinned) prim.normals.size else 0))
 
                 gpuPrimitives.add(
                     GpuPrimitive(
+                        primitiveIndex = primIndex,
                         vboPos = vboPos,
                         vboNorm = vboNorm,
                         vboUv = vboUv,
@@ -305,8 +322,6 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                         texId = texId,
                         baseColor = prim.baseColor,
                         isSkinned = isSkinned,
-                        jointIndices = prim.jointIndices,
-                        weights = prim.weights,
                         skinIndex = prim.skinIndex,
                         vertexCount = vCount,
                         posWork = posWork,
@@ -328,21 +343,21 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
             var maxJoints = 0
             for (s in model.skins) maxJoints = max(maxJoints, s.joints.size)
             jointMats = Array(maxJoints) { FloatArray(16) }
-            // Compute initial rest matrices
-            computeLocalAndGlobal(model, hasAnimation = false)
+            computeLocalAndGlobal(model, emptySet())
         }
 
-        private fun computeLocalAndGlobal(model: GlbModel, hasAnimation: Boolean) {
+        private fun computeLocalAndGlobal(model: GlbModel, animatedNodes: Set<Int>) {
             val n = model.nodes.size
             for (i in 0 until n) {
                 val node = model.nodes[i]
-                if (node.hasMatrix && (!hasAnimation || model.animations.isEmpty())) {
+                if (i in animatedNodes) {
+                    composeTRS(curT[i], curR[i], curS[i], localMats[i])
+                } else if (node.hasMatrix) {
                     System.arraycopy(node.baseMatrix, 0, localMats[i], 0, 16)
                 } else {
-                    composeTRS(curT[i], curR[i], curS[i], localMats[i])
+                    composeTRS(node.baseTranslation, node.baseRotation, node.baseScale, localMats[i])
                 }
             }
-            // Reset globals to identity then traverse from roots
             for (i in 0 until n) Matrix.setIdentityM(globalMats[i], 0)
             val visited = BooleanArray(n)
             fun dfs(idx: Int, parentMat: FloatArray?) {
@@ -360,11 +375,15 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
         }
 
         private fun evaluateAnimation(model: GlbModel, anim: GlbAnimation, timeSec: Float) {
-            // Reset to base pose
+            val animatedNodes = HashSet<Int>()
+            for (ch in anim.channels) animatedNodes.add(ch.nodeIndex)
+
             for (i in model.nodes.indices) {
-                System.arraycopy(model.nodes[i].baseTranslation, 0, curT[i], 0, 3)
-                System.arraycopy(model.nodes[i].baseRotation, 0, curR[i], 0, 4)
-                System.arraycopy(model.nodes[i].baseScale, 0, curS[i], 0, 3)
+                if (i in animatedNodes) {
+                    System.arraycopy(model.nodes[i].baseTranslation, 0, curT[i], 0, 3)
+                    System.arraycopy(model.nodes[i].baseRotation, 0, curR[i], 0, 4)
+                    System.arraycopy(model.nodes[i].baseScale, 0, curS[i], 0, 3)
+                }
             }
             val t = if (anim.duration > 0.001f) timeSec % anim.duration else 0f
 
@@ -376,7 +395,6 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 val isCubic = ch.interpolation.equals("CUBICSPLINE", true)
                 val stride = if (isCubic) comps * 3 else comps
 
-                // Find interval
                 var k = 0
                 while (k < times.size - 1 && times[k + 1] < t) k++
                 val t0 = times[k]
@@ -393,18 +411,12 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 val v1 = if (idx1 + comps <= values.size) FloatArray(comps) { values[idx1 + it] } else v0
 
                 when (ch.path) {
-                    0 -> { // Translation
-                        for (c in 0 until 3) curT[ch.nodeIndex][c] = v0[c] + (v1[c] - v0[c]) * frac
-                    }
-                    1 -> { // Rotation slerp
-                        slerp(v0, v1, frac, curR[ch.nodeIndex])
-                    }
-                    2 -> { // Scale
-                        for (c in 0 until 3) curS[ch.nodeIndex][c] = v0[c] + (v1[c] - v0[c]) * frac
-                    }
+                    0 -> for (c in 0 until 3) curT[ch.nodeIndex][c] = v0[c] + (v1[c] - v0[c]) * frac
+                    1 -> slerp(v0, v1, frac, curR[ch.nodeIndex])
+                    2 -> for (c in 0 until 3) curS[ch.nodeIndex][c] = v0[c] + (v1[c] - v0[c]) * frac
                 }
             }
-            computeLocalAndGlobal(model, hasAnimation = true)
+            computeLocalAndGlobal(model, animatedNodes)
         }
 
         private fun computeSkinMatricesForPrimitive(prim: GlbPrimitive, model: GlbModel) {
@@ -413,7 +425,9 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 val jointNode = skin.joints[j]
                 val gMat = if (jointNode in globalMats.indices) globalMats[jointNode] else IDENTITY
                 val ibmOff = j * 16
-                val ibm = FloatArray(16) { k -> skin.inverseBindMatrices.getOrElse(ibmOff + k) { if (k % 5 == 0) 1f else 0f } }
+                val ibm = FloatArray(16) { k ->
+                    skin.inverseBindMatrices.getOrElse(ibmOff + k) { if (k % 5 == 0) 1f else 0f }
+                }
                 Matrix.multiplyMM(jointMats[j], 0, gMat, 0, ibm, 0)
             }
         }
@@ -421,14 +435,12 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
         private fun skinAllPrimitives(model: GlbModel) {
             for (gp in gpuPrimitives) {
                 if (!gp.isSkinned) continue
-                val jIdx = gp.jointIndices ?: continue
-                val wArr = gp.weights ?: continue
-                val prim = model.primitives.firstOrNull {
-                    it.positions.size == gp.posWork.size && it.skinIndex == gp.skinIndex
-                } ?: continue
+                val prim = model.primitives.getOrNull(gp.primitiveIndex) ?: continue
+                val jIdx = prim.jointIndices ?: continue
+                val wArr = prim.weights ?: continue
                 if (prim.skinIndex !in model.skins.indices) continue
                 val skin = model.skins[prim.skinIndex]
-                if (skin.joints.isEmpty()) continue
+                if (skin.joints.isEmpty() || jointMats.isEmpty()) continue
 
                 computeSkinMatricesForPrimitive(prim, model)
 
@@ -444,7 +456,9 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
 
                     var ox = 0f; var oy = 0f; var oz = 0f
                     var onx = 0f; var ony = 0f; var onz = 0f
+                    var wSum = 0f
                     val w4 = v * 4
+
                     for (k in 0 until 4) {
                         val weight = wArr.getOrElse(w4 + k) { 0f }
                         if (weight <= 0.0001f) continue
@@ -457,10 +471,27 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                         onx += weight * (m[0] * nx + m[4] * ny + m[8] * nz)
                         ony += weight * (m[1] * nx + m[5] * ny + m[9] * nz)
                         onz += weight * (m[2] * nx + m[6] * ny + m[10] * nz)
+                        wSum += weight
                     }
+
+                    if (wSum > 0.0001f) {
+                        ox /= wSum; oy /= wSum; oz /= wSum
+                        onx /= wSum; ony /= wSum; onz /= wSum
+                    } else {
+                        ox = px; oy = py; oz = pz
+                        onx = nx; ony = ny; onz = nz
+                    }
+
+                    if (!ox.isFinite() || !oy.isFinite() || !oz.isFinite()) {
+                        ox = px; oy = py; oz = pz
+                    }
+
                     val nLen = sqrt(onx * onx + ony * ony + onz * onz)
-                    if (nLen > 0.0001f) { onx /= nLen; ony /= nLen; onz /= nLen }
-                    else { onx = nx; ony = ny; onz = nz }
+                    if (nLen > 0.0001f && onx.isFinite() && ony.isFinite() && onz.isFinite()) {
+                        onx /= nLen; ony /= nLen; onz /= nLen
+                    } else {
+                        onx = nx; ony = ny; onz = nz
+                    }
 
                     outPos[p3] = ox; outPos[p3 + 1] = oy; outPos[p3 + 2] = oz
                     outNorm[p3] = onx; outNorm[p3 + 1] = ony; outNorm[p3 + 2] = onz
@@ -479,13 +510,18 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
         }
 
         private fun computeRestBounds(model: GlbModel) {
-            // Compute skinned rest positions bounds
             var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
             var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+            var anySkinned = false
 
             for (prim in model.primitives) {
-                val isSkinned = prim.jointIndices != null && prim.weights != null && prim.skinIndex in model.skins.indices
+                val isSkinned = prim.jointIndices != null && prim.weights != null &&
+                    prim.skinIndex in model.skins.indices &&
+                    model.skins[prim.skinIndex].joints.isNotEmpty() &&
+                    jointMats.isNotEmpty()
+
                 if (isSkinned) {
+                    anySkinned = true
                     computeSkinMatricesForPrimitive(prim, model)
                     val jIdx = prim.jointIndices!!
                     val wArr = prim.weights!!
@@ -495,6 +531,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                         val p3 = v * 3
                         val px = pos[p3]; val py = pos[p3 + 1]; val pz = pos[p3 + 2]
                         var ox = 0f; var oy = 0f; var oz = 0f
+                        var wSum = 0f
                         val w4 = v * 4
                         for (k in 0 until 4) {
                             val w = wArr.getOrElse(w4 + k) { 0f }
@@ -504,6 +541,15 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                             ox += w * (m[0] * px + m[4] * py + m[8] * pz + m[12])
                             oy += w * (m[1] * px + m[5] * py + m[9] * pz + m[13])
                             oz += w * (m[2] * px + m[6] * py + m[10] * pz + m[14])
+                            wSum += w
+                        }
+                        if (wSum > 0.0001f) {
+                            ox /= wSum; oy /= wSum; oz /= wSum
+                        } else {
+                            ox = px; oy = py; oz = pz
+                        }
+                        if (!ox.isFinite() || !oy.isFinite() || !oz.isFinite()) {
+                            ox = px; oy = py; oz = pz
                         }
                         minX = kotlin.math.min(minX, ox); maxX = max(maxX, ox)
                         minY = kotlin.math.min(minY, oy); maxY = max(maxY, oy)
@@ -514,22 +560,35 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                     val pos = prim.positions
                     while (i < pos.size) {
                         val x = pos[i]; val y = pos[i + 1]; val z = pos[i + 2]
-                        minX = kotlin.math.min(minX, x); maxX = max(maxX, x)
-                        minY = kotlin.math.min(minY, y); maxY = max(maxY, y)
-                        minZ = kotlin.math.min(minZ, z); maxZ = max(maxZ, z)
+                        if (x.isFinite() && y.isFinite() && z.isFinite()) {
+                            minX = kotlin.math.min(minX, x); maxX = max(maxX, x)
+                            minY = kotlin.math.min(minY, y); maxY = max(maxY, y)
+                            minZ = kotlin.math.min(minZ, z); maxZ = max(maxZ, z)
+                        }
                         i += 3
                     }
                 }
             }
-            if (minX > maxX) {
-                centerX = 0f; centerY = 0f; centerZ = 0f; modelScale = 1f; return
+
+            if (minX > maxX || !minX.isFinite() || !maxX.isFinite()) {
+                centerX = 0f; centerY = 0f; centerZ = 0f
+                modelScale = 1f
+                skinningValid = false
+                return
             }
+
             centerX = (minX + maxX) / 2f
             centerY = (minY + maxY) / 2f
             centerZ = (minZ + maxZ) / 2f
-            val extent = max(max(maxX - minX, maxY - minY), maxZ - minZ).coerceAtLeast(0.001f)
-            // Fill the tall viewport (camera z=2.55, fov=38 -> visible half height ~0.88)
-            modelScale = 1.62f / extent
+            val extent = max(max(maxX - minX, maxY - minY), maxZ - minZ)
+            if (!extent.isFinite() || extent <= 0.001f) {
+                centerX = 0f; centerY = 0f; centerZ = 0f
+                modelScale = 1f
+                skinningValid = false
+            } else {
+                modelScale = 1.80f / extent
+                skinningValid = anySkinned
+            }
         }
 
         private fun composeTRS(t: FloatArray, r: FloatArray, s: FloatArray, out: FloatArray) {
@@ -565,9 +624,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
             var x1 = q1[0]; var y1 = q1[1]; var z1 = q1[2]; var w1 = q1[3]
             var x2 = q2[0]; var y2 = q2[1]; var z2 = q2[2]; var w2 = q2[3]
             var dot = x1 * x2 + y1 * y2 + z1 * z2 + w1 * w2
-            if (dot < 0f) {
-                dot = -dot; x2 = -x2; y2 = -y2; z2 = -z2; w2 = -w2
-            }
+            if (dot < 0f) { dot = -dot; x2 = -x2; y2 = -y2; z2 = -z2; w2 = -w2 }
             if (dot > 0.9995f) {
                 out[0] = x1 + t * (x2 - x1)
                 out[1] = y1 + t * (y2 - y1)
@@ -581,7 +638,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
             val theta = theta0 * t
             val sinTheta = sin(theta)
             val sinTheta0 = sin(theta0)
-            val s0 = kotlin.math.cos(theta) - dot * sinTheta / sinTheta0
+            val s0 = cos(theta) - dot * sinTheta / sinTheta0
             val s1 = sinTheta / sinTheta0
             out[0] = s0 * x1 + s1 * x2
             out[1] = s0 * y1 + s1 * y2
@@ -631,7 +688,7 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 }
             """.trimIndent()
 
-            // Neutral soft lighting — keeps original model colors/textures untouched
+            // Neutral bright lighting, correct V flip, original colors preserved
             val fs = """
                 #version 300 es
                 precision mediump float;
@@ -643,16 +700,16 @@ class MyraGLView(context: Context) : GLSurfaceView(context) {
                 out vec4 outColor;
                 void main() {
                     vec3 n = normalize(vNormal);
-                    vec3 lightDir = normalize(vec3(0.3, 0.5, 1.0));
+                    vec3 lightDir = normalize(vec3(0.35, 0.55, 1.0));
                     float diff = max(dot(n, lightDir), 0.0);
                     vec4 baseCol;
                     if (uHasTexture == 1) {
-                        baseCol = texture(uTexture, vTexCoord) * uBaseColor;
+                        vec2 uv = vec2(vTexCoord.x, 1.0 - vTexCoord.y);
+                        baseCol = texture(uTexture, uv) * uBaseColor;
                     } else {
                         baseCol = uBaseColor;
                     }
-                    // Soft neutral shading (no tint)
-                    float shade = 0.82 + 0.22 * diff;
+                    float shade = 0.88 + 0.16 * diff;
                     outColor = vec4(baseCol.rgb * shade, baseCol.a);
                 }
             """.trimIndent()
