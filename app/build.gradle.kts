@@ -41,7 +41,10 @@ android {
 }
 
 dependencies {
-    implementation("io.github.sceneview:sceneview-android:3.3.0")
+    implementation("com.google.android.filament:filament-android:1.55.0")
+    implementation("com.google.android.filament:gltfio-android:1.55.0")
+    implementation("com.google.android.filament:filament-utils-android:1.55.0")
+    
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
@@ -58,6 +61,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-    implementation("com.google.android.filament:filament-android:1.55.0")
-    implementation("com.google.android.filament:gltfio-android:1.55.0")
-    implementation("com.google.android.filament:filament-utils-android:1.55.0")
+    
+    
+    
