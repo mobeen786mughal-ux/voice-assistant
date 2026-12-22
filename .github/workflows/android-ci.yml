@@ -2,169 +2,163 @@ name: Android CI
 
 on:
   push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
+    branches: [ "main", "master" ]
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Auto Fix Everything - Myra Full Setup
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Auto Replace - build.gradle.kts
         run: |
-          set -e
-          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
-          mkdir -p "$DEST/ui" "$DEST/render"
+          cat > app/build.gradle.kts << 'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("kotlin-parcelize")
+          }
+          android {
+              namespace = "com.mobeen786mughal.voiceassistant"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.mobeen786mughal.voiceassistant"
+                  minSdk = 24
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+                  testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+              }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true; buildConfig = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
+              implementation("androidx.activity:activity-compose:1.8.2")
+              implementation("androidx.compose.ui:ui:1.6.7")
+              implementation("androidx.compose.ui:ui-graphics:1.6.7")
+              implementation("androidx.compose.ui:ui-tooling-preview:1.6.7")
+              implementation("androidx.compose.material3:material3:1.2.1")
+              implementation("androidx.compose.material:material:1.6.7")
+              implementation("androidx.navigation:navigation-compose:2.7.7")
+              implementation("io.coil-kt:coil-compose:2.6.0")
+              implementation("com.google.code.gson:gson:2.10.1")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+              implementation("com.google.android.filament:filament-android:1.51.0")
+              implementation("com.google.android.filament:gltfio-android:1.51.0")
+              implementation("com.google.android.filament:filament-utils-android:1.51.0")
+              testImplementation("junit:junit:4.13.2")
+              androidTestImplementation("androidx.test.ext:junit:1.1.5")
+              androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
+              debugImplementation("androidx.compose.ui:ui-tooling:1.6.7")
+          }
+          EOF
+          echo "build.gradle.kts replaced"
 
-          # 1. Purana kharab GL code delete karo - yehi white model de raha tha
-          rm -f "$DEST/render/MyraGLView.kt"
-          rm -f "$DEST/render/MyraModelLoader.kt"
-          echo "Old GL deleted"
-
-          # 2. build.gradle.kts fix karo - Filament andar dependencies me
-          python3 << 'PYEOF'
-          p = "app/build.gradle.kts"
-          t = open(p).read()
-          # Bahar wali filament lines hatao agar bahar hain
-          for line in [
-              'implementation("com.google.android.filament:filament-android:1.55.0")',
-              'implementation("com.google.android.filament:gltfio-android:1.55.0")',
-              'implementation("com.google.android.filament:filament-utils-android:1.55.0")',
-              'implementation("io.github.sceneview:sceneview-android:3.3.0")',
-              'implementation("io.github.sceneview:sceneview:2.2.1")',
-          ]:
-              t = t.replace(line, "")
-          # dependencies block ke andar daalo - sirf 1 dafa
-          if "filament-android" not in t:
-              t = t.replace("dependencies {", "dependencies {\n    implementation(\"com.google.android.filament:filament-android:1.55.0\")\n    implementation(\"com.google.android.filament:gltfio-android:1.55.0\")\n    implementation(\"com.google.android.filament:filament-utils-android:1.55.0\")", 1)
-          open(p, "w").write(t)
-          print("gradle fixed")
-          PYEOF
-
-          # 3. Naya MyraOrb3D.kt likho - Filament + glTF - Viewer jaisa color + Idle
-          cat > "$DEST/ui/MyraOrb3D.kt" << 'KOTLIN_EOF'
+      - name: Auto Replace - MyraOrb3D.kt
+        run: |
+          cat > app/src/main/java/com/mobeen786mughal/voiceassistant/ui/MyraOrb3D.kt << 'EOF'
           package com.mobeen786mughal.voiceassistant.ui
           import android.view.Choreographer
           import android.view.SurfaceView
           import androidx.compose.foundation.layout.Box
-          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.size
           import androidx.compose.runtime.Composable
           import androidx.compose.runtime.DisposableEffect
           import androidx.compose.runtime.remember
           import androidx.compose.ui.Modifier
           import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
           import androidx.compose.ui.viewinterop.AndroidView
-          import com.google.android.filament.Engine
-          import com.google.android.filament.Renderer
-          import com.google.android.filament.Scene
-          import com.google.android.filament.View
-          import com.google.android.filament.android.UiHelper
-          import com.google.android.filament.gltfio.AssetLoader
-          import com.google.android.filament.gltfio.ResourceLoader
-          import com.google.android.filament.gltfio.UbershaderProvider
-          import com.google.android.filament.utils.KtxLoader
           import com.google.android.filament.utils.ModelViewer
+          import com.google.android.filament.utils.Utils
           import java.nio.ByteBuffer
-
           @Composable
-          fun MyraOrb3D(
-              isListening: Boolean = false,
-              isProcessing: Boolean = false,
-              isSpeaking: Boolean = false,
-              modifier: Modifier = Modifier
-          ) {
-              val ctx = LocalContext.current
-              val viewer = remember { ModelViewer() }
-              Box(modifier = modifier.fillMaxSize()) {
-                  AndroidView(
-                      modifier = Modifier.fillMaxSize(),
-                      factory = { c ->
-                          SurfaceView(c).apply {
-                              viewer.engine
-                              val helper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
-                              helper.attachTo(this)
-                              viewer.scene
-                              viewer.view
-                              val modelBuffer = c.assets.open("myra.glb").readBytes()
-                              val buffer = ByteBuffer.allocateDirect(modelBuffer.size)
-                              buffer.put(modelBuffer)
-                              buffer.rewind()
-                              viewer.loadModelGlb(buffer)
-                              viewer.transformToUnitCube()
-                              // Idle animation auto-play - Viewer jaisa
-                              viewer.animator?.apply {
-                                  if (animationCount > 0) {
-                                      applyAnimation(0, 0f)
-                                      playAnimation(0)
-                                  }
-                              }
-                              viewer.renderer?.beginFrame(viewer.swapChain, 0)
+          fun MyraOrb3D(modifier: Modifier = Modifier, size: Dp = 370.dp) {
+              val context = LocalContext.current
+              val surfaceView = remember { SurfaceView(context) }
+              Box(modifier = modifier.size(size)) {
+                  AndroidView(modifier = Modifier.matchParentSize(), factory = { surfaceView })
+              }
+              DisposableEffect(surfaceView) {
+                  Utils.init()
+                  val modelViewer = ModelViewer(surfaceView)
+                  modelViewer.scene.skybox = null
+                  modelViewer.view.blendMode = com.google.android.filament.View.BlendMode.TRANSLUCENT
+                  val buffer: ByteBuffer = context.assets.open("myra.glb").use { input ->
+                      ByteBuffer.wrap(input.readBytes())
+                  }
+                  modelViewer.loadModelGlb(buffer)
+                  modelViewer.transformToUnitCube()
+                  var lastTime = System.nanoTime()
+                  val choreographer = Choreographer.getInstance()
+                  val callback = object : Choreographer.FrameCallback {
+                      override fun doFrame(frameTimeNanos: Long) {
+                          val now = System.nanoTime()
+                          val dt = (now - lastTime) / 1_000_000_000f
+                          lastTime = now
+                          val animator = modelViewer.animator
+                          if (animator != null && animator.animationCount > 0) {
+                              val duration = animator.getAnimationDuration(0)
+                              val time = (System.currentTimeMillis() / 1000f) % duration
+                              animator.applyAnimation(0, time)
+                              animator.update(dt)
                           }
+                          modelViewer.render(frameTimeNanos)
+                          choreographer.postFrameCallback(this)
                       }
-                  )
-                  DisposableEffect(Unit) {
-                      onDispose { try { viewer.destroy() } catch (e: Exception) {} }
+                  }
+                  choreographer.postFrameCallback(callback)
+                  onDispose {
+                      choreographer.removeFrameCallback(callback)
+                      modelViewer.destroy()
                   }
               }
           }
-          KOTLIN_EOF
-          echo "MyraOrb3D written"
+          EOF
+          echo "MyraOrb3D.kt replaced"
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if ! git diff --cached --quiet; then
-            git commit -m "fix: full auto filament setup [skip ci]"
-            git push || true
-          fi
+      - name: Auto Delete - Old GL Files
+        run: |
+          rm -f app/src/main/java/com/mobeen786mughal/voiceassistant/render/MyraGLView.kt
+          rm -f app/src/main/java/com/mobeen786mughal/voiceassistant/render/MyraModelLoader.kt
+          rm -f app/src/main/java/com/mobeen786mughal/voiceassistant/ui/MyraGLView.kt
+          rm -f app/src/main/java/com/mobeen786mughal/voiceassistant/ui/MyraModelLoader.kt
+          echo "old GL deleted"
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.10.2
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Install Android platform and build-tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Create local.properties
-        run: echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > local.properties
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
       - name: Build Debug APK
-        shell: bash
-        run: |
-          set +e
-          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
-          CODE=$?
-          echo "================ BUILD RESULT: $CODE ================"
-          grep -n -E "^e: |FAILURE:|What went wrong:|Caused by:" build.log | head -n 80 || true
-          tail -n 30 build.log || true
-          exit $CODE
+        run: ./gradlew assembleDebug --stacktrace
 
-      - name: Upload Myra APK
-        if: success()
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Myra-debug-apk
+          name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
