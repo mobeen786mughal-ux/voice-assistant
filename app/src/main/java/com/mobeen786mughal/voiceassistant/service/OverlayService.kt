@@ -99,13 +99,22 @@ class OverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(VoiceAssistantApp.CHANNEL_OVERLAY) == null) {
-                nm.createNotificationChannel(NotificationChannel(VoiceAssistantApp.CHANNEL_OVERLAY, "Myra Floating 3D Assistant", NotificationManager.IMPORTANCE_LOW))
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        VoiceAssistantApp.CHANNEL_OVERLAY,
+                        "Myra Floating 3D Assistant",
+                        NotificationManager.IMPORTANCE_LOW
+                    )
+                )
             }
         }
     }
 
     private fun startForegroundCompat() {
-        val pendingIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val notification = NotificationCompat.Builder(this, VoiceAssistantApp.CHANNEL_OVERLAY)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Myra 3D Assistant")
@@ -113,12 +122,25 @@ class OverlayService : Service() {
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .build()
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
-        try { ServiceCompat.startForeground(this, NOTIF_ID, notification, type) } catch (_: Exception) { stopSelf() }
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        } else 0
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, type)
+        } catch (_: Exception) {
+            stopSelf()
+        }
     }
 
     private fun openOverlayPermissionSettings() {
-        try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:$packageName")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Exception) {}
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -126,41 +148,86 @@ class OverlayService : Service() {
         if (container != null) return
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val widthPx = dp(230)
-        val heightPx = dp(310)
+        val heightPx = dp(330)
+
         val params = WindowManager.LayoutParams(
-            sizePx, sizePx + dp(22),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(150) }
+            widthPx,
+            heightPx + dp(24),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            },
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(8)
+            y = dp(230)
+        }
 
         val root = FrameLayout(this)
-        val gl = MyraGLView(this).apply { onResumeView() }
+        val gl = MyraGLView(this).apply {
+            setVisualState(false, false, false)
+            onResumeView()
+        }
         root.addView(gl, FrameLayout.LayoutParams(widthPx, heightPx))
 
         val badge = TextView(this).apply {
-            text = "Myra"; textSize = 10f; setTextColor(0xFFE0F2FE.toInt()); gravity = Gravity.CENTER
-            setShadowLayer(4f, 0f, 0f, 0xFF8B5CF6.toInt())
+            text = "Myra"
+            textSize = 11f
+            setTextColor(0xFFE0F2FE.toInt())
+            gravity = Gravity.CENTER
+            setShadowLayer(4f, 0f, 0f, 0xFF000000.toInt())
         }
-        root.addView(badge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(22), Gravity.BOTTOM))
+        root.addView(
+            badge,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(24),
+                Gravity.BOTTOM
+            )
+        )
 
-        var initialX = 0; var initialY = 0; var touchX = 0f; var touchY = 0f; var moved = false
+        var initialX = 0
+        var initialY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
         root.setOnTouchListener { _, event ->
             when (event.action) {
-                MotionEvent.ACTION_DOWN -> { initialX = params.x; initialY = params.y; touchX = event.rawX; touchY = event.rawY; moved = false; true }
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt(); val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 12 || abs(dy) > 12) moved = true
-                    params.x = initialX + dx; params.y = initialY + dy
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (abs(dx) > 14 || abs(dy) > 14) moved = true
+                    params.x = initialX + dx
+                    params.y = initialY + dy
                     try { windowManager?.updateViewLayout(root, params) } catch (_: Exception) {}
                     true
                 }
-                MotionEvent.ACTION_UP -> { if (!moved) toggleListening(); true }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) toggleListening()
+                    true
+                }
                 else -> false
             }
         }
+
         try {
             windowManager?.addView(root, params)
-            container = root; glView = gl; statusBadge = badge
+            container = root
+            glView = gl
+            statusBadge = badge
         } catch (e: Exception) {
             Toast.makeText(this, "3D Overlay fail: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
             stopSelf()
@@ -169,14 +236,22 @@ class OverlayService : Service() {
 
     private fun updateVisual(l: Boolean, p: Boolean) {
         glView?.setVisualState(l, p, false)
-        statusBadge?.text = if (stealth) "•••" else when { l -> "Listening..."; p -> "Thinking..."; else -> "Myra" }
+        statusBadge?.text = if (stealth) "•••" else when {
+            l -> "Listening..."
+            p -> "Thinking..."
+            else -> "Myra"
+        }
     }
 
     private fun showSubtleBadge(text: String) {
-        if (stealth) statusBadge?.text = "•••"
-        else {
+        if (stealth) {
+            statusBadge?.text = "•••"
+        } else {
             statusBadge?.text = text
-            scope.launch { kotlinx.coroutines.delay(4500); if (!listening && !processing) statusBadge?.text = "Myra" }
+            scope.launch {
+                kotlinx.coroutines.delay(4500)
+                if (!listening && !processing) statusBadge?.text = "Myra"
+            }
         }
     }
 
@@ -223,7 +298,9 @@ class OverlayService : Service() {
             MyraVoiceEngine.stopCommandListeningAndResumeWake(500L)
             return
         }
-        if (clean.lowercase().contains("kahan") && (clean.lowercase().contains("hoon") || clean.lowercase().contains("pouncha") || clean.lowercase().contains("where am i"))) {
+        if (clean.lowercase().contains("kahan") &&
+            (clean.lowercase().contains("hoon") || clean.lowercase().contains("pouncha") || clean.lowercase().contains("where am i"))
+        ) {
             locationEngine.getWhereAmI { reply -> finishWithReply(reply) }
             return
         }
@@ -232,7 +309,10 @@ class OverlayService : Service() {
             when (local) {
                 Command.WhereAmI -> locationEngine.getWhereAmI { reply -> finishWithReply(reply) }
                 is Command.Navigate -> locationEngine.startNavigation(local.destination) { reply -> finishWithReply(reply) }
-                Command.StopNavigation -> { locationEngine.stopNavigation(); finishWithReply("Navigation band kar di") }
+                Command.StopNavigation -> {
+                    locationEngine.stopNavigation()
+                    finishWithReply("Navigation band kar di")
+                }
                 else -> finishWithReply(executor.execute(local))
             }
             return
@@ -271,12 +351,18 @@ class OverlayService : Service() {
         locationEngine.stopNavigation()
         glView?.onPauseView()
         container?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
-        container = null; glView = null; tts.shutdown(); scope.cancel()
+        container = null
+        glView = null
+        tts.shutdown()
+        scope.cancel()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-    companion object { private const val NOTIF_ID = 1001 }
+
+    companion object {
+        private const val NOTIF_ID = 1001
+    }
 }

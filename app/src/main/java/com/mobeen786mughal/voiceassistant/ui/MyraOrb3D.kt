@@ -1,8 +1,7 @@
 package com.mobeen786mughal.voiceassistant.ui
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -10,8 +9,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.mobeen786mughal.voiceassistant.render.MyraGLView
 
@@ -21,7 +18,7 @@ fun MyraOrb3D(
     isProcessing: Boolean,
     isSpeaking: Boolean,
     modifier: Modifier = Modifier,
-    size: Dp = 360.dp
+    size: androidx.compose.ui.unit.Dp = 390.dp
 ) {
     var glRef by remember { mutableStateOf<MyraGLView?>(null) }
 
@@ -32,9 +29,9 @@ fun MyraOrb3D(
         }
     }
 
-    Box(modifier = modifier.fillMaxWidth().height(size)) {
+    Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
-            modifier = Modifier.matchParentSize(),
+            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 MyraGLView(ctx).apply {
                     setVisualState(isListening, isProcessing, isSpeaking)
