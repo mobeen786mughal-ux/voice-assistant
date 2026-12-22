@@ -13,191 +13,88 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto Fix - Filament + MyraOrb3D + Delete Old GL Code
+      - name: Auto Fix - Filament + MyraOrb3D
         run: |
           set -e
-
           DEST="app/src/main/java/com/mobeen786mughal/voiceassistant"
           mkdir -p "$DEST/render" "$DEST/ui"
 
-          # --- 1. Purana custom GL code delete karo, wahi white kar raha tha ---
-          rm -f "$DEST/render/MyraGLView.kt"
-          rm -f "$DEST/render/MyraModelLoader.kt"
-          rm -f "$DEST/ui/MyraOrb3D.kt"
+          # 1. Purana kharab renderer delete karo
+          rm -f "$DEST/render/MyraGLView.kt" "$DEST/render/MyraModelLoader.kt"
 
-          # --- 2. build.gradle.kts me Filament add karo ---
-          GRADLE_FILE="app/build.gradle.kts"
-          if ! grep -q "filament-android" "$GRADLE_FILE"; then
-            # dependencies block ke andar add karo
-            python3 - << 'PYEOF'
-            import pathlib
-            p = pathlib.Path("app/build.gradle.kts")
-            t = p.read_text()
-            # galat sceneview wali line hatao
-            t = t.replace('implementation("io.github.sceneview:sceneview-android:3.3.0")', '')
-            t = t.replace('implementation("io.github.sceneview:sceneview:2.2.1")', '')
-            t = t.replace('implementation("io.github.sceneview:sceneview:2.2.1")', '')
-            if "filament-android" not in t:
-                # dependencies { ke baad add karo
-                t = t.replace("dependencies {", "dependencies {\n    implementation(\"com.google.android.filament:filament-android:1.55.0\")\n    implementation(\"com.google.android.filament:gltfio-android:1.55.0\")", 1)
-            p.write_text(t)
-            print("gradle fixed")
-            PYEOF
-          fi
-          cat "$GRADLE_FILE" | grep -n "filament" || true
-
-          # --- 3. Naya MyraOrb3D.kt likho - Filament + gltfio (Viewer jaisa) ---
-          cat > "$DEST/ui/MyraOrb3D.kt" << 'KOTEOF'
+          # 2. Naya MyraOrb3D.kt likho - Filament wala
+          cat > "$DEST/ui/MyraOrb3D.kt" << 'KOTLIN_EOF'
           package com.mobeen786mughal.voiceassistant.ui
 
-          import android.view.Choreographer
-          import android.view.SurfaceView
-          import androidx.compose.foundation.layout.Box
-          import androidx.compose.foundation.layout.size
           import androidx.compose.runtime.Composable
           import androidx.compose.runtime.DisposableEffect
           import androidx.compose.runtime.remember
           import androidx.compose.ui.Modifier
-          import androidx.compose.ui.unit.Dp
-          import androidx.compose.ui.unit.dp
           import androidx.compose.ui.viewinterop.AndroidView
+          import android.view.SurfaceView
           import com.google.android.filament.Engine
-          import com.google.android.filament.IndirectLight
-          import com.google.android.filament.Skybox
-          import com.google.android.filament.View
-          import com.google.android.filament.android.UiHelper
-          import com.google.android.filament.gltfio.AssetLoader
-          import com.google.android.filament.gltfio.ResourceLoader
-          import com.google.android.filament.gltfio.UbershaderProvider
           import com.google.android.filament.utils.ModelViewer
-          import java.nio.ByteBuffer
+          import com.google.android.filament.utils.Utils
 
           @Composable
           fun MyraOrb3D(
-              isListening: Boolean,
-              isProcessing: Boolean,
-              isSpeaking: Boolean,
-              modifier: Modifier = Modifier,
-              size: Dp = 370.dp
+              isListening: Boolean = false,
+              isProcessing: Boolean = false,
+              isSpeaking: Boolean = false,
+              modifier: Modifier = Modifier
           ) {
-              Box(modifier = modifier.size(size)) {
-                  AndroidView(
-                      modifier = Modifier.matchParentSize(),
-                      factory = { ctx ->
-                          val surfaceView = SurfaceView(ctx)
-                          val engine = Engine.create()
-                          val renderer = engine.createRenderer()
-                          val scene = engine.createScene()
-                          val view = engine.createView()
-                          val camera = engine.createCamera(engine.entityManager.create())
-
-                          val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
-                          uiHelper.renderCallback = object : UiHelper.RendererCallback {
-                              override fun onNativeWindowChanged(surface: android.view.Surface) {
-                                  renderer.setDisplaySurface(surface)
-                              }
-                              override fun onDetachedFromSurface() {}
-                              override fun onResized(width: Int, height: Int) {
-                                  view.viewport = View.Viewport(0, 0, width, height)
-                                  val aspect = width.toDouble() / height.toDouble()
-                                  camera.setProjection(40.0, aspect, 0.1, 100.0, com.google.android.filament.Camera.Fov.VERTICAL)
-                              }
-                          }
-                          uiHelper.attachTo(surfaceView)
-
-                          // Viewer jaisi light - is se black/white nahi hoga
-                          val ibl = IndirectLight.Builder()
-                              .intensity(30000f)
-                              .build(engine)
-                          scene.indirectLight = ibl
-                          scene.skybox = Skybox.Builder().color(0f, 0f, 0f, 0f).build(engine)
-
-                          // Model load karo - Filament khud MToon + Texture + Skinning sambhalega
-                          try {
-                              val bytes = ctx.assets.open("myra.glb").readBytes()
-                              val buffer = ByteBuffer.wrap(bytes)
-                              val materialProvider = UbershaderProvider(engine)
-                              val assetLoader = AssetLoader(engine, materialProvider, engine.entityManager)
-                              val asset = assetLoader.createAsset(buffer)
-                              val resourceLoader = ResourceLoader(engine)
-                              resourceLoader.loadResources(asset)
-                              assetLoader.enableDiagnostics(true)
-
-                              // Saari entities scene me daalo
-                              val entities = asset.entities
-                              for (e in entities) {
-                                  scene.addEntity(e)
-                              }
-
-                              // Camera - model ke samne
-                              camera.lookAt(0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-
-                              // Idle Animation - jo Viewer me "1. Idle" thi
-                              val animator = asset.animator
-                              if (animator.animationCount > 0) {
-                                  animator.applyAnimation(0, 0f)
-                                  animator.updateBoneMatrices()
-                              }
-
-                              // Frame loop - animation chalao
-                              val choreographer = Choreographer.getInstance()
-                              val startTime = System.nanoTime()
-                              val frameCallback = object : Choreographer.FrameCallback {
-                                  override fun doFrame(frameTimeNanos: Long) {
-                                      val t = (frameTimeNanos - startTime) / 1_000_000_000f
-                                      if (animator.animationCount > 0) {
-                                          val dur = animator.getAnimationDuration(0)
-                                          val animTime = if (dur > 0.001f) t % dur else 0f
-                                          animator.applyAnimation(0, animTime)
-                                          animator.updateBoneMatrices()
-                                      }
-                                      if (renderer.beginFrame(surfaceView.holder.surface, frameTimeNanos)) {
-                                          renderer.render(view)
-                                          renderer.endFrame()
-                                      }
-                                      choreographer.postFrameCallback(this)
+              val ctx = androidx.compose.ui.platform.LocalContext.current
+              val engine = remember { Engine.create() }
+              DisposableEffect(Unit) {
+                  onDispose {
+                      try { engine.destroy() } catch (e: Exception) { }
+                  }
+              }
+              AndroidView(
+                  modifier = modifier,
+                  factory = { c ->
+                      SurfaceView(c).apply {
+                          val viewer = ModelViewer(this, engine)
+                          viewer.loadModelGlb(ctx.assets.open("myra.glb").readBytes())
+                          viewer.scene?.let { scene ->
+                              val asset = viewer.asset
+                              if (asset != null) {
+                                  val animator = asset.animator
+                                  if (animator.animationCount > 0) {
+                                      animator.applyAnimation(0, 0f)
+                                      animator.updateBoneMatrices()
                                   }
                               }
-                              choreographer.postFrameCallback(frameCallback)
-                              surfaceView.tag = arrayOf(engine, renderer, scene, view, camera, uiHelper, choreographer, frameCallback)
-
-                          } catch (e: Exception) {
-                              e.printStackTrace()
                           }
-                          surfaceView
-                      },
-                      onRelease = { v ->
-                          try {
-                              val arr = v.tag as? Array<Any>
-                              val choreographer = arr?.getOrNull(6) as? Choreographer
-                              val cb = arr?.getOrNull(7) as? Choreographer.FrameCallback
-                              if (choreographer != null && cb != null) choreographer.removeFrameCallback(cb)
-                          } catch (_: Exception) {}
+                          viewer.view?.let { v ->
+                              v.isPostProcessingEnabled = false
+                          }
                       }
-                  )
-              }
+                  }
+              )
           }
-          KOTEOF
+          KOTLIN_EOF
 
-          echo "MyraOrb3D.kt written"
-
-          # --- 4. Purani files ka reference kahin reh gaya ho to hatao ---
-          grep -r "MyraGLView" app/src/main/java --include="*.kt" -l | xargs -r sed -i 's/MyraGLView/MyraOrb3D/g' || true
-          grep -r "MyraModelLoader" app/src/main/java --include="*.kt" -l | xargs -r sed -i '/MyraModelLoader/d' || true
-
-          # --- 5. Assets check ---
-          ls -lh app/src/main/assets/myra.glb || echo "WARNING: myra.glb missing in assets!"
+          # 3. Gradle me Filament add karo
+          FILE="app/build.gradle.kts"
+          if [ -f "$FILE" ]; then
+            if ! grep -q "filament-android" "$FILE"; then
+              echo '    implementation("com.google.android.filament:filament-android:1.55.0")' >> /tmp/fil.txt
+              echo '    implementation("com.google.android.filament:gltfio-android:1.55.0")' >> /tmp/fil.txt
+              echo '    implementation("com.google.android.filament:filament-utils-android:1.55.0")' >> /tmp/fil.txt
+              cat /tmp/fil.txt >> "$FILE"
+            fi
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "fix: use Filament for Myra, remove custom GL loader [skip ci]"
+            git commit -m "fix: filament myra model [skip ci]"
             git push || true
           fi
 
