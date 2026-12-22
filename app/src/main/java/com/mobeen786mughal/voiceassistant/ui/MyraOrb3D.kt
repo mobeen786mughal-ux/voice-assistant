@@ -1,22 +1,46 @@
 package com.mobeen786mughal.voiceassistant.ui
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.mobeen786mughal.voiceassistant.render.MyraGLView
+import io.github.sceneview.Scene
+import io.github.sceneview.node.ModelNode
+import io.github.sceneview.rememberEngine
+import io.github.sceneview.rememberModelLoader
+
 @Composable
-fun MyraOrb3D(isListening: Boolean, isProcessing: Boolean, isSpeaking: Boolean, modifier: Modifier = Modifier, size: Dp = 370.dp) {
-    var glRef by remember { mutableStateOf<MyraGLView?>(null) }
-    DisposableEffect(Unit) { onDispose { glRef?.onPauseView(); glRef = null } }
+fun MyraOrb3D(
+    isListening: Boolean,
+    isProcessing: Boolean,
+    isSpeaking: Boolean,
+    modifier: Modifier = Modifier,
+    size: Dp = 370.dp
+) {
+    val engine = rememberEngine()
+    val modelLoader = rememberModelLoader(engine)
+
+    // myra.glb assets se load hoga - color + Idle animation ke saath
+    val modelNode = ModelNode(
+        modelInstance = modelLoader.createModelInstance("myra.glb"),
+        autoplayAnimation = true,
+        scaleToUnits = 1.8f
+    ).apply {
+        position.y = -0.9f
+    }
+
     Box(modifier = modifier.size(size)) {
-        AndroidView(modifier = Modifier.matchParentSize(), factory = { ctx -> MyraGLView(ctx).apply { setVisualState(isListening, isProcessing, isSpeaking); onResumeView(); glRef = this } }, update = { glView -> glView.setVisualState(isListening, isProcessing, isSpeaking) })
+        Scene(
+            modifier = Modifier.matchParentSize(),
+            engine = engine,
+            modelLoader = modelLoader,
+            childNodes = listOf(modelNode),
+            backgroundColor = android.graphics.Color.TRANSPARENT,
+            onFrame = {
+                // Idle animation khud chalegi - T-pose khatam
+            }
+        )
     }
 }
