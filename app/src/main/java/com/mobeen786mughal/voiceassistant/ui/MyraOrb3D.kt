@@ -1,46 +1,49 @@
 package com.mobeen786mughal.voiceassistant.ui
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import io.github.sceneview.Scene
-import io.github.sceneview.node.ModelNode
-import io.github.sceneview.rememberEngine
-import io.github.sceneview.rememberModelLoader
+import androidx.compose.ui.viewinterop.AndroidView
+import android.view.SurfaceView
+import com.google.android.filament.Engine
+import com.google.android.filament.utils.ModelViewer
+import com.google.android.filament.utils.Utils
 
 @Composable
 fun MyraOrb3D(
-    isListening: Boolean,
-    isProcessing: Boolean,
-    isSpeaking: Boolean,
-    modifier: Modifier = Modifier,
-    size: Dp = 370.dp
+    isListening: Boolean = false,
+    isProcessing: Boolean = false,
+    isSpeaking: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
-    val engine = rememberEngine()
-    val modelLoader = rememberModelLoader(engine)
-
-    // myra.glb assets se load hoga - color + Idle animation ke saath
-    val modelNode = ModelNode(
-        modelInstance = modelLoader.createModelInstance("myra.glb"),
-        autoplayAnimation = true,
-        scaleToUnits = 1.8f
-    ).apply {
-        position.y = -0.9f
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val engine = remember { Engine.create() }
+    DisposableEffect(Unit) {
+        onDispose {
+            try { engine.destroy() } catch (e: Exception) { }
+        }
     }
-
-    Box(modifier = modifier.size(size)) {
-        Scene(
-            modifier = Modifier.matchParentSize(),
-            engine = engine,
-            modelLoader = modelLoader,
-            childNodes = listOf(modelNode),
-            backgroundColor = android.graphics.Color.TRANSPARENT,
-            onFrame = {
-                // Idle animation khud chalegi - T-pose khatam
+    AndroidView(
+        modifier = modifier,
+        factory = { c ->
+            SurfaceView(c).apply {
+                val viewer = ModelViewer(this, engine)
+                viewer.loadModelGlb(ctx.assets.open("myra.glb").readBytes())
+                viewer.scene?.let { scene ->
+                    val asset = viewer.asset
+                    if (asset != null) {
+                        val animator = asset.animator
+                        if (animator.animationCount > 0) {
+                            animator.applyAnimation(0, 0f)
+                            animator.updateBoneMatrices()
+                        }
+                    }
+                }
+                viewer.view?.let { v ->
+                    v.isPostProcessingEnabled = false
+                }
             }
-        )
-    }
+        }
+    )
 }
