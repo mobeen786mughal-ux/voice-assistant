@@ -13,317 +13,109 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Write MyraModelLoader.kt - MToon Fix
+      - name: Auto Fix - SceneView + New MyraOrb3D
         run: |
-          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant/render"
+          set -e
+          echo "=== Auto Fix Start ==="
+
+          # 1. Purana kharab renderer delete karo
+          rm -f app/src/main/java/com/mobeen786mughal/voiceassistant/render/MyraGLView.kt
+          rm -f app/src/main/java/com/mobeen786mughal/voiceassistant/render/MyraModelLoader.kt
+          rm -rf app/src/main/java/com/mobeen786mughal/voiceassistant/render
+          echo "Old GL files deleted"
+
+          # 2. build.gradle me SceneView dependency add karo
+          GRADLE_FILE="app/build.gradle.kts"
+          if [ ! -f "$GRADLE_FILE" ]; then
+            GRADLE_FILE="app/build.gradle"
+          fi
+          echo "Gradle file: $GRADLE_FILE"
+          if ! grep -q "sceneview" "$GRADLE_FILE"; then
+            # dependencies { ke andar add karo
+            sed -i '/dependencies {/a \    implementation("io.github.sceneview:sceneview-android:3.3.0")' "$GRADLE_FILE"
+            echo "SceneView added"
+          else
+            echo "SceneView already exists"
+          fi
+          cat "$GRADLE_FILE"
+
+          # 3. Naya MyraOrb3D.kt likho - Viewer jaisa
+          DEST="app/src/main/java/com/mobeen786mughal/voiceassistant/ui"
           mkdir -p "$DEST"
-          cat > "$DEST/MyraModelLoader.kt" << 'EOF'
-          package com.mobeen786mughal.voiceassistant.render
+          cat > "$DEST/MyraOrb3D.kt" << 'EOF'
+          package com.mobeen786mughal.voiceassistant.ui
 
-          import android.content.Context
-          import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import org.json.JSONObject
-          import java.nio.ByteBuffer
-          import java.nio.ByteOrder
-          import kotlin.math.max
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import io.github.sceneview.Scene
+          import io.github.sceneview.node.ModelNode
+          import io.github.sceneview.rememberEngine
+          import io.github.sceneview.rememberModelLoader
 
-          data class GlbPrimitive(
-              val positions: FloatArray,
-              val normals: FloatArray,
-              val texCoords: FloatArray?,
-              val indices: IntArray,
-              val jointIndices: IntArray?,
-              val weights: FloatArray?,
-              val skinIndex: Int,
-              var bitmap: Bitmap?,
-              val baseColor: FloatArray
-          )
+          @Composable
+          fun MyraOrb3D(
+              isListening: Boolean,
+              isProcessing: Boolean,
+              isSpeaking: Boolean,
+              modifier: Modifier = Modifier,
+              size: Dp = 370.dp
+          ) {
+              val engine = rememberEngine()
+              val modelLoader = rememberModelLoader(engine)
 
-          data class GlbNode(
-              val baseTranslation: FloatArray,
-              val baseRotation: FloatArray,
-              val baseScale: FloatArray,
-              val baseMatrix: FloatArray,
-              val hasMatrix: Boolean,
-              val children: List<Int>
-          )
-
-          data class GlbSkin(
-              val joints: List<Int>,
-              val inverseBindMatrices: FloatArray
-          )
-
-          data class GlbChannel(
-              val nodeIndex: Int,
-              val path: Int,
-              val times: FloatArray,
-              val values: FloatArray,
-              val components: Int,
-              val interpolation: String
-          )
-
-          data class GlbAnimation(
-              val name: String,
-              val channels: List<GlbChannel>,
-              val duration: Float
-          )
-
-          data class GlbModel(
-              val primitives: List<GlbPrimitive>,
-              val nodes: List<GlbNode>,
-              val rootNodes: List<Int>,
-              val skins: List<GlbSkin>,
-              val animations: List<GlbAnimation>
-          )
-
-          object MyraModelLoader {
-              fun loadFromAssets(ctx: Context): GlbModel {
-                  return try {
-                      val bytes = ctx.assets.open("myra.glb").readBytes()
-                      parseGlb(bytes)
-                  } catch (e: Exception) {
-                      generateSphereModel()
-                  }
+              // myra.glb assets se load hoga - color + Idle animation ke saath
+              val modelNode = ModelNode(
+                  modelInstance = modelLoader.createModelInstance("myra.glb"),
+                  autoplayAnimation = true,
+                  scaleToUnits = 1.8f
+              ).apply {
+                  position.y = -0.9f
               }
 
-              fun generateSphereModel(): GlbModel {
-                  val positions = ArrayList<Float>()
-                  val normals = ArrayList<Float>()
-                  val uvs = ArrayList<Float>()
-                  val indices = ArrayList<Int>()
-                  val stacks = 12
-                  val slices = 16
-                  for (i in 0..stacks) {
-                      val phi = Math.PI * i / stacks
-                      for (jj in 0..slices) {
-                          val theta = 2.0 * Math.PI * jj / slices
-                          val x = (Math.sin(phi) * Math.cos(theta)).toFloat()
-                          val y = Math.cos(phi).toFloat()
-                          val z = (Math.sin(phi) * Math.sin(theta)).toFloat()
-                          positions.add(x); positions.add(y); positions.add(z)
-                          normals.add(x); normals.add(y); normals.add(z)
-                          uvs.add(jj.toFloat() / slices); uvs.add(i.toFloat() / stacks)
+              Box(modifier = modifier.size(size)) {
+                  Scene(
+                      modifier = Modifier.matchParentSize(),
+                      engine = engine,
+                      modelLoader = modelLoader,
+                      childNodes = listOf(modelNode),
+                      backgroundColor = android.graphics.Color.TRANSPARENT,
+                      onFrame = {
+                          // Idle animation khud chalegi - T-pose khatam
                       }
-                  }
-                  for (i in 0 until stacks) {
-                      for (jj in 0 until slices) {
-                          val a = i * (slices + 1) + jj
-                          val b = a + slices + 1
-                          indices.add(a); indices.add(b); indices.add(a + 1)
-                          indices.add(b); indices.add(b + 1); indices.add(a + 1)
-                      }
-                  }
-                  val prim = GlbPrimitive(positions.toFloatArray(), normals.toFloatArray(), uvs.toFloatArray(), indices.toIntArray(), null, null, -1, null, floatArrayOf(1f, 0.6f, 0.8f, 1f))
-                  val node = GlbNode(floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 1f), floatArrayOf(1f, 1f, 1f), FloatArray(16) { idx -> if (idx % 5 == 0) 1f else 0f }, false, emptyList())
-                  return GlbModel(listOf(prim), listOf(node), listOf(0), emptyList(), emptyList())
-              }
-
-              private fun parseGlb(data: ByteArray): GlbModel {
-                  val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-                  if (buf.int != 0x46546C67) return generateSphereModel()
-                  buf.int; buf.int
-                  var jsonStr = ""
-                  var binData = ByteArray(0)
-                  while (buf.remaining() >= 8) {
-                      val chunkLen = buf.int
-                      val chunkType = buf.int
-                      if (chunkLen < 0 || chunkLen > buf.remaining()) break
-                      val chunkBytes = ByteArray(chunkLen)
-                      buf.get(chunkBytes)
-                      if (chunkType == 0x4E4F534A) jsonStr = String(chunkBytes, Charsets.UTF_8)
-                      else if (chunkType == 0x004E4942) binData = chunkBytes
-                  }
-                  if (jsonStr.isEmpty()) return generateSphereModel()
-                  val json = JSONObject(jsonStr)
-                  val bufferViews = json.optJSONArray("bufferViews")
-                  val accessors = json.optJSONArray("accessors")
-                  val meshes = json.optJSONArray("meshes")
-                  val materialsJson = json.optJSONArray("materials")
-                  val texturesJson = json.optJSONArray("textures")
-                  val imagesJson = json.optJSONArray("images")
-                  val nodesJson = json.optJSONArray("nodes")
-                  val skinsJson = json.optJSONArray("skins")
-                  val animationsJson = json.optJSONArray("animations")
-                  val scenesJson = json.optJSONArray("scenes")
-
-                  fun readFloatArray(accIndex: Int): FloatArray {
-                      if (accessors == null || accIndex < 0 || accIndex >= accessors.length()) return FloatArray(0)
-                      val acc = accessors.getJSONObject(accIndex)
-                      val bvIndex = acc.optInt("bufferView", -1)
-                      if (bvIndex < 0 || bufferViews == null) return FloatArray(0)
-                      val bv = bufferViews.getJSONObject(bvIndex)
-                      val byteOffset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-                      val count = acc.optInt("count", 0)
-                      val comp = when (acc.optString("type", "SCALAR")) { "SCALAR" -> 1; "VEC2" -> 2; "VEC3" -> 3; "VEC4" -> 4; "MAT4" -> 16; else -> 1 }
-                      val out = FloatArray(count * comp)
-                      val bb = ByteBuffer.wrap(binData).order(ByteOrder.LITTLE_ENDIAN)
-                      for (k in out.indices) { val pos = byteOffset + k * 4; if (pos + 4 <= binData.size) out[k] = bb.getFloat(pos) }
-                      return out
-                  }
-
-                  fun readIntArray(accIndex: Int): IntArray {
-                      if (accessors == null || accIndex < 0 || accIndex >= accessors.length()) return IntArray(0)
-                      val acc = accessors.getJSONObject(accIndex)
-                      val bvIndex = acc.optInt("bufferView", -1)
-                      if (bvIndex < 0 || bufferViews == null) return IntArray(0)
-                      val bv = bufferViews.getJSONObject(bvIndex)
-                      val byteOffset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-                      val count = acc.optInt("count", 0)
-                      val comp = when (acc.optString("type", "SCALAR")) { "SCALAR" -> 1; "VEC2" -> 2; "VEC3" -> 3; "VEC4" -> 4; else -> 1 }
-                      val ct = acc.optInt("componentType", 5125)
-                      val out = IntArray(count * comp)
-                      val bb = ByteBuffer.wrap(binData).order(ByteOrder.LITTLE_ENDIAN)
-                      for (k in out.indices) {
-                          when (ct) {
-                              5123 -> { val pos = byteOffset + k * 2; if (pos + 2 <= binData.size) out[k] = bb.getShort(pos).toInt() and 0xFFFF }
-                              5121 -> { val pos = byteOffset + k; if (pos < binData.size) out[k] = binData[pos].toInt() and 0xFF }
-                              else -> { val pos = byteOffset + k * 4; if (pos + 4 <= binData.size) out[k] = bb.getInt(pos) }
-                          }
-                      }
-                      return out
-                  }
-
-                  fun loadBitmapForImage(imageIndex: Int): Bitmap? {
-                      if (imagesJson == null || imageIndex < 0 || imageIndex >= imagesJson.length()) return null
-                      return try {
-                          val imgObj = imagesJson.getJSONObject(imageIndex)
-                          if (imgObj.has("bufferView")) {
-                              val bv = bufferViews!!.getJSONObject(imgObj.getInt("bufferView"))
-                              val off = bv.optInt("byteOffset", 0)
-                              val len = bv.optInt("byteLength", 0)
-                              if (off + len <= binData.size) BitmapFactory.decodeByteArray(binData, off, len) else null
-                          } else null
-                      } catch (e: Exception) { null }
-                  }
-
-                  val cache = HashMap<Int, Bitmap?>()
-                  fun bitmapForTexture(texIndex: Int): Bitmap? {
-                      if (texturesJson == null || texIndex < 0 || texIndex >= texturesJson.length()) return null
-                      if (cache.containsKey(texIndex)) return cache[texIndex]
-                      val src = texturesJson.getJSONObject(texIndex).optInt("source", -1)
-                      val bmp = loadBitmapForImage(src)
-                      cache[texIndex] = bmp
-                      return bmp
-                  }
-
-                  val primList = ArrayList<GlbPrimitive>()
-                  if (meshes != null) {
-                      for (m in 0 until meshes.length()) {
-                          val prims = meshes.getJSONObject(m).optJSONArray("primitives") ?: continue
-                          for (p in 0 until prims.length()) {
-                              val primObj = prims.getJSONObject(p)
-                              val attrs = primObj.optJSONObject("attributes") ?: continue
-                              val pos = readFloatArray(attrs.optInt("POSITION", -1))
-                              var norm = readFloatArray(attrs.optInt("NORMAL", -1))
-                              if (norm.isEmpty() && pos.isNotEmpty()) norm = FloatArray(pos.size) { idx -> if (idx % 3 == 2) 1f else 0f }
-                              val uvAcc = attrs.optInt("TEXCOORD_0", -1)
-                              val uv: FloatArray? = if (uvAcc >= 0) readFloatArray(uvAcc) else null
-                              val idxArr = readIntArray(primObj.optInt("indices", -1))
-                              val jointAcc = attrs.optInt("JOINTS_0", -1)
-                              val weightAcc = attrs.optInt("WEIGHTS_0", -1)
-                              val joints: IntArray? = if (jointAcc >= 0) readIntArray(jointAcc) else null
-                              val weights: FloatArray? = if (weightAcc >= 0) readFloatArray(weightAcc) else null
-                              var baseColor = floatArrayOf(1f, 1f, 1f, 1f)
-                              var bmp: Bitmap? = null
-                              val matIndex = primObj.optInt("material", -1)
-                              if (materialsJson != null && matIndex >= 0 && matIndex < materialsJson.length()) {
-                                  val matObj = materialsJson.getJSONObject(matIndex)
-                                  val pbr = matObj.optJSONObject("pbrMetallicRoughness")
-                                  if (pbr != null) {
-                                      val bc = pbr.optJSONArray("baseColorFactor")
-                                      if (bc != null && bc.length() >= 3) baseColor = floatArrayOf(bc.getDouble(0).toFloat(), bc.getDouble(1).toFloat(), bc.getDouble(2).toFloat(), 1f)
-                                      val ti = pbr.optJSONObject("baseColorTexture")
-                                      if (ti != null) bmp = bitmapForTexture(ti.optInt("index", -1))
-                                  }
-                                  if (bmp == null) {
-                                      val ext = matObj.optJSONObject("extensions")
-                                      val mtoon = ext?.optJSONObject("VRMC_materials_mtoon") ?: ext?.optJSONObject("VRM")
-                                      if (mtoon != null) {
-                                          val st = mtoon.optJSONObject("shadeMultiplyTexture") ?: mtoon.optJSONObject("shadeColorTexture") ?: mtoon.optJSONObject("mainTexture")
-                                          if (st != null) bmp = bitmapForTexture(st.optInt("index", -1))
-                                      }
-                                  }
-                              }
-                              if (baseColor[0] < 0.01f && baseColor[1] < 0.01f && baseColor[2] < 0.01f) baseColor = floatArrayOf(1f, 1f, 1f, 1f)
-                              primList.add(GlbPrimitive(pos, norm, uv, idxArr, joints, weights, primObj.optInt("skin", -1), bmp, baseColor))
-                          }
-                      }
-                  }
-
-                  val nodeList = ArrayList<GlbNode>()
-                  if (nodesJson != null) {
-                      for (n in 0 until nodesJson.length()) {
-                          val nObj = nodesJson.getJSONObject(n)
-                          val tArr = nObj.optJSONArray("translation")
-                          val rArr = nObj.optJSONArray("rotation")
-                          val sArr = nObj.optJSONArray("scale")
-                          val mArr = nObj.optJSONArray("matrix")
-                          val trans = FloatArray(3) { idx -> if (tArr != null && idx < tArr.length()) tArr.getDouble(idx).toFloat() else 0f }
-                          val rot = FloatArray(4) { idx -> if (rArr != null && idx < rArr.length()) rArr.getDouble(idx).toFloat() else if (idx == 3) 1f else 0f }
-                          val scl = FloatArray(3) { idx -> if (sArr != null && idx < sArr.length()) sArr.getDouble(idx).toFloat() else 1f }
-                          val mat = FloatArray(16) { idx -> if (mArr != null && idx < mArr.length()) mArr.getDouble(idx).toFloat() else if (idx % 5 == 0) 1f else 0f }
-                          val childList = ArrayList<Int>()
-                          val chArr = nObj.optJSONArray("children")
-                          if (chArr != null) for (c in 0 until chArr.length()) childList.add(chArr.getInt(c))
-                          nodeList.add(GlbNode(trans, rot, scl, mat, mArr != null, childList))
-                      }
-                  }
-
-                  val skinList = ArrayList<GlbSkin>()
-                  if (skinsJson != null) {
-                      for (s in 0 until skinsJson.length()) {
-                          val sObj = skinsJson.getJSONObject(s)
-                          val jArr = sObj.optJSONArray("joints")
-                          val jList = ArrayList<Int>()
-                          if (jArr != null) for (jj in 0 until jArr.length()) jList.add(jArr.getInt(jj))
-                          skinList.add(GlbSkin(jList, readFloatArray(sObj.optInt("inverseBindMatrices", -1))))
-                      }
-                  }
-
-                  val rootList = ArrayList<Int>()
-                  if (scenesJson != null && scenesJson.length() > 0) {
-                      val roots = scenesJson.getJSONObject(0).optJSONArray("nodes")
-                      if (roots != null) for (r in 0 until roots.length()) rootList.add(roots.getInt(r))
-                  }
-                  if (rootList.isEmpty() && nodeList.isNotEmpty()) rootList.add(0)
-
-                  val animList = ArrayList<GlbAnimation>()
-                  if (animationsJson != null) {
-                      for (a in 0 until animationsJson.length()) {
-                          val aObj = animationsJson.getJSONObject(a)
-                          val chArr = aObj.optJSONArray("channels")
-                          val sampArr = aObj.optJSONArray("samplers")
-                          val chList = ArrayList<GlbChannel>()
-                          var maxDur = 0f
-                          if (chArr != null && sampArr != null) {
-                              for (chIdx in 0 until chArr.length()) {
-                                  val chObj = chArr.getJSONObject(chIdx)
-                                  val sampIdx = chObj.optInt("sampler", -1)
-                                  if (sampIdx < 0 || sampIdx >= sampArr.length()) continue
-                                  val samp = sampArr.getJSONObject(sampIdx)
-                                  val times = readFloatArray(samp.optInt("input", -1))
-                                  val values = readFloatArray(samp.optInt("output", -1))
-                                  if (times.isNotEmpty()) maxDur = max(maxDur, times[times.size - 1])
-                                  val target = chObj.optJSONObject("target")
-                                  val nodeIdx = target?.optInt("node", -1) ?: -1
-                                  val pathInt = when (target?.optString("path", "")) { "translation" -> 0; "rotation" -> 1; "scale" -> 2; else -> -1 }
-                                  if (nodeIdx < 0 || pathInt < 0) continue
-                                  val comps = when (pathInt) { 0 -> 3; 1 -> 4; else -> 3 }
-                                  chList.add(GlbChannel(nodeIdx, pathInt, times, values, comps, samp.optString("interpolation", "LINEAR")))
-                              }
-                          }
-                          animList.add(GlbAnimation(aObj.optString("name", "anim_${a}"), chList, maxDur))
-                      }
-                  }
-                  return GlbModel(primList, nodeList, rootList, skinList, animList)
+                  )
               }
           }
           EOF
+          echo "MyraOrb3D.kt written"
+          cat "$DEST/MyraOrb3D.kt"
+
+          # 4. Assets check
+          mkdir -p app/src/main/assets
+          ls -lh app/src/main/assets/ || echo "No assets folder files"
+          if [ -f "app/src/main/assets/myra.glb" ]; then
+            echo "myra.glb FOUND"
+          else
+            echo "WARNING: myra.glb NOT FOUND in assets - Viewer wali file yahan daalo"
+          fi
+
+          # 5. Git commit
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "auto: switch to SceneView, fix white T-pose model [skip ci]"
+            git push || true
+          fi
+          echo "=== Auto Fix Done ==="
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
