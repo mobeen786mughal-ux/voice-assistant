@@ -19,8 +19,8 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      # Setup Android SDK wala step DELETE kar diya - runner me pehle se SDK hai
+      # isi step ki wajah se 'Failed to find package tools' aa raha tha
 
       - name: Auto Replace - build.gradle.kts
         run: |
